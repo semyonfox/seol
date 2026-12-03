@@ -8,12 +8,14 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/semyonfox/seol/assets"
@@ -66,9 +68,6 @@ func ConfigFromEnv() (Config, error) {
 	if c.TelemetryEnabled, err = envBool("SEOL_TELEMETRY_ENABLED", false); err != nil {
 		return Config{}, err
 	}
-	if err := validateTelemetryConfig(c); err != nil {
-		return Config{}, err
-	}
 	if c.MaxUpload, err = envInt64("SEOL_MAX_UPLOAD_BYTES", defaultMaxUpload); err != nil {
 		return Config{}, err
 	}
@@ -105,7 +104,7 @@ func ConfigFromEnv() (Config, error) {
 	if len(c.UploadToken) < 32 {
 		return Config{}, errors.New("SEOL_TOKEN must be at least 32 characters")
 	}
-	if err := validateUploadLimits(c); err != nil {
+	if err := validateConfig(c); err != nil {
 		return Config{}, err
 	}
 	return c, nil
@@ -145,9 +144,15 @@ func envBool(name string, fallback bool) (bool, error) {
 type Server struct {
 	cfg           Config
 	db            *sql.DB
+	servedPage    *sql.Stmt
 	httpServer    *http.Server
 	uploadLimiter *uploadRateLimiter
 	uploadSlots   chan struct{}
+	landing       []byte
+	// contentMu serialises every change to a page directory together with the
+	// row that points at it, so a replace, delete, expiry or orphan sweep never
+	// sees the other half-done.
+	contentMu sync.Mutex
 }
 
 func New(cfg Config) (*Server, error) {
@@ -158,15 +163,27 @@ func New(cfg Config) (*Server, error) {
 	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "pages"), 0o750); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
+	landing, err := renderLandingPage(cfg)
+	if err != nil {
+		return nil, err
+	}
+	registerContentTypes()
 	db, err := openDatabase(filepath.Join(cfg.DataDir, "seol.db"))
 	if err != nil {
 		return nil, err
 	}
+	servedPage, err := db.Prepare(`SELECT status, expires_at, content_version FROM pages WHERE id = ?`)
+	if err != nil {
+		db.Close()
+		return nil, fmt.Errorf("prepare page lookup: %w", err)
+	}
 	s := &Server{
 		cfg:           cfg,
 		db:            db,
+		servedPage:    servedPage,
 		uploadLimiter: newUploadRateLimiter(cfg.UploadsPerMinute, time.Minute),
 		uploadSlots:   make(chan struct{}, cfg.MaxConcurrent),
+		landing:       landing,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.landingPage)
@@ -174,11 +191,11 @@ func New(cfg Config) (*Server, error) {
 	mux.HandleFunc("GET /logo.svg", serveBrandAsset(assets.LogoSVG))
 	mux.HandleFunc("GET /favicon.svg", serveBrandAsset(assets.IconSVG))
 	mux.HandleFunc("GET /health", s.health)
-	mux.HandleFunc("POST /api/v1/pages", s.auth(s.limitUploads(s.limitUploadConcurrency(s.createPage))))
+	mux.HandleFunc("POST /api/v1/pages", s.auth(s.limitUploadConcurrency(s.limitUploads(s.createPage))))
 	mux.HandleFunc("GET /api/v1/pages", s.auth(s.listPages))
 	mux.HandleFunc("GET /api/v1/stats", s.auth(s.getStats))
 	mux.HandleFunc("GET /api/v1/pages/{id}", s.auth(s.getPage))
-	mux.HandleFunc("PUT /api/v1/pages/{id}/content", s.auth(s.limitUploads(s.limitUploadConcurrency(s.replacePage))))
+	mux.HandleFunc("PUT /api/v1/pages/{id}/content", s.auth(s.limitUploadConcurrency(s.limitUploads(s.replacePage))))
 	mux.HandleFunc("PATCH /api/v1/pages/{id}", s.auth(s.updatePage))
 	mux.HandleFunc("DELETE /api/v1/pages/{id}", s.auth(s.deletePage))
 	mux.HandleFunc("GET /p/{id}/{path...}", s.servePage)
@@ -225,8 +242,11 @@ func validateConfig(cfg Config) error {
 	if err := validateTelemetryConfig(cfg); err != nil {
 		return err
 	}
-	if err := validateUploadLimits(cfg); err != nil {
-		return err
+	if cfg.UploadToken == "" {
+		return errors.New("an upload token is required")
+	}
+	if cfg.MaxUpload <= 0 || cfg.MaxExtracted <= 0 || cfg.MaxFiles <= 0 || cfg.UploadsPerMinute <= 0 || cfg.MaxConcurrent <= 0 {
+		return errors.New("upload limits must be positive")
 	}
 	if cfg.MaxExpiry != expiryUnlimited && cfg.MaxExpiry <= 0 {
 		return errors.New("maximum expiry must be positive or never")
@@ -246,26 +266,24 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
-func validateUploadLimits(cfg Config) error {
-	if cfg.MaxUpload <= 0 || cfg.MaxExtracted <= 0 || cfg.MaxFiles <= 0 || cfg.UploadsPerMinute <= 0 || cfg.MaxConcurrent <= 0 {
-		return errors.New("upload limits must be positive")
-	}
-	return nil
+func (s *Server) Close() error {
+	return errors.Join(s.servedPage.Close(), s.db.Close())
 }
 
-func (s *Server) Close() error { return s.db.Close() }
-
+// Serve runs until ctx is cancelled and only returns once in-flight requests
+// have finished, so the caller can close the database safely afterwards.
 func (s *Server) Serve(ctx context.Context) error {
 	go s.cleanupLoop(ctx)
+	shutdown := make(chan error, 1)
 	go func() {
 		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+		shutdownCtx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		_ = s.httpServer.Shutdown(shutdownCtx)
+		shutdown <- s.httpServer.Shutdown(shutdownCtx)
 	}()
 	err := s.httpServer.ListenAndServe()
 	if errors.Is(err, http.ErrServerClosed) {
-		return nil
+		return <-shutdown
 	}
 	return err
 }
@@ -320,6 +338,18 @@ func (w *responseWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
+// ReadFrom keeps the sendfile path open for http.ServeContent, which the
+// wrapper would otherwise hide.
+func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
+	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
+		return rf.ReadFrom(src)
+	}
+	return io.Copy(w.ResponseWriter, src)
+}
+
+// Unwrap lets http.ResponseController reach the underlying connection.
+func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
+
 func logging(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		start := time.Now()
@@ -347,6 +377,12 @@ func redactPagePath(path string) string {
 		}
 	}
 	return strings.Join(segments, "/")
+}
+
+// redactError removes a page ID from an error before it is logged, since
+// file system errors carry the full page path.
+func redactError(err error, id string) string {
+	return strings.ReplaceAll(err.Error(), id, redactedID)
 }
 
 func securityHeaders(next http.Handler) http.Handler {

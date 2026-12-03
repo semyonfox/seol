@@ -2,6 +2,10 @@ module github.com/semyonfox/seol
 
 go 1.26.0
 
+// 1.26.11 fixes GO-2026-6859, an HTTP/1 server crash through MaxBytesReader,
+// which every upload uses.
+toolchain go1.26.11
+
 require (
 	golang.org/x/net v0.63.0
 	modernc.org/sqlite v1.64.0

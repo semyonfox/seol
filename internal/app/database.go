@@ -3,7 +3,9 @@ package app
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -27,11 +29,31 @@ type page struct {
 }
 
 func openDatabase(path string) (*sql.DB, error) {
-	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)")
+	// the database lists every live page ID, and each ID grants access to its
+	// page. SQLite gives the WAL and shared-memory files the database's mode.
+	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	db.SetMaxOpenConns(1)
+	chmodErr := file.Chmod(0o600)
+	if err := errors.Join(chmodErr, file.Close()); err != nil {
+		return nil, fmt.Errorf("restrict database permissions: %w", err)
+	}
+	// an earlier version may have left these world readable.
+	for _, sidecar := range []string{path + "-wal", path + "-shm"} {
+		if err := os.Chmod(sidecar, 0o600); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return nil, fmt.Errorf("restrict database permissions: %w", err)
+		}
+	}
+	// WAL with synchronous=NORMAL stays consistent after a crash and can only
+	// lose the latest commits on power loss, which suits temporary pages.
+	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
+	if err != nil {
+		return nil, fmt.Errorf("open database: %w", err)
+	}
+	// WAL lets readers run beside the single writer. Page serving is read-only,
+	// so a few connections keep it from queueing behind uploads.
+	db.SetMaxOpenConns(4)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS pages (
 		id TEXT PRIMARY KEY,
 		title TEXT NOT NULL DEFAULT '',
@@ -57,41 +79,52 @@ func openDatabase(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+// migratePages adds columns missing from older schemas and backfills them in
+// one transaction, so an interrupted upgrade leaves the column absent and the
+// next start redoes both. The backfills only touch rows written before their
+// column existed, and rerunning them later would rewrite current values.
 func migratePages(db *sql.DB) error {
-	columns, err := pageColumnNames(db)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	columns, err := pageColumnNames(tx)
 	if err != nil {
 		return err
 	}
 	for _, migration := range []struct {
 		name       string
 		definition string
+		backfill   string
 	}{
-		{"title", "title TEXT NOT NULL DEFAULT ''"},
-		{"status", "status TEXT NOT NULL DEFAULT 'active'"},
-		{"updated_at", "updated_at TEXT NOT NULL DEFAULT ''"},
-		{"expires_at", "expires_at TEXT"},
-		{"file_count", "file_count INTEGER NOT NULL DEFAULT 1"},
-		{"content_version", "content_version INTEGER NOT NULL DEFAULT 1"},
-		{"ttl_seconds", "ttl_seconds INTEGER NOT NULL DEFAULT 86400"},
-		{"files_removed", "files_removed INTEGER NOT NULL DEFAULT 0"},
-		{"publisher_id", "publisher_id TEXT NOT NULL DEFAULT ''"},
+		{"title", "title TEXT NOT NULL DEFAULT ''", ""},
+		{"status", "status TEXT NOT NULL DEFAULT 'active'", ""},
+		{"updated_at", "updated_at TEXT NOT NULL DEFAULT ''", `UPDATE pages SET updated_at = created_at WHERE updated_at = ''`},
+		{"expires_at", "expires_at TEXT", ""},
+		{"file_count", "file_count INTEGER NOT NULL DEFAULT 1", ""},
+		{"content_version", "content_version INTEGER NOT NULL DEFAULT 1", ""},
+		{"ttl_seconds", "ttl_seconds INTEGER NOT NULL DEFAULT 86400", `UPDATE pages SET ttl_seconds = MIN(604800, MAX(1, CAST((julianday(expires_at) - julianday(created_at)) * 86400 AS INTEGER))) WHERE expires_at IS NOT NULL`},
+		{"files_removed", "files_removed INTEGER NOT NULL DEFAULT 0", ""},
+		{"publisher_id", "publisher_id TEXT NOT NULL DEFAULT ''", ""},
 	} {
 		if columns[migration.name] {
 			continue
 		}
-		if _, err := db.Exec(`ALTER TABLE pages ADD COLUMN ` + migration.definition); err != nil {
+		if _, err := tx.Exec(`ALTER TABLE pages ADD COLUMN ` + migration.definition); err != nil {
 			return err
 		}
+		if migration.backfill != "" {
+			if _, err := tx.Exec(migration.backfill); err != nil {
+				return err
+			}
+		}
 	}
-	if _, err := db.Exec(`UPDATE pages SET updated_at = created_at WHERE updated_at = ''`); err != nil {
-		return err
-	}
-	_, err = db.Exec(`UPDATE pages SET ttl_seconds = MIN(604800, MAX(1, CAST((julianday(expires_at) - julianday(created_at)) * 86400 AS INTEGER))) WHERE expires_at IS NOT NULL AND ttl_seconds = 86400`)
-	return err
+	return tx.Commit()
 }
 
-func pageColumnNames(db *sql.DB) (map[string]bool, error) {
-	rows, err := db.Query(`PRAGMA table_info(pages)`)
+func pageColumnNames(tx *sql.Tx) (map[string]bool, error) {
+	rows, err := tx.Query(`PRAGMA table_info(pages)`)
 	if err != nil {
 		return nil, err
 	}
@@ -167,19 +200,98 @@ func (s *Server) cleanupExpired() {
 		s.reclaimPageFiles(id)
 	}
 	s.sweepStaging()
+	s.sweepOrphanedPages()
 }
 
 // reclaimPageFiles removes a page's content and records that it is gone. A
 // failure leaves the flag unset so the next sweep retries.
 func (s *Server) reclaimPageFiles(id string) {
+	s.contentMu.Lock()
+	defer s.contentMu.Unlock()
 	if err := removePageFiles(s.cfg.DataDir, id); err != nil {
-		// The filesystem error includes the page directory. That path is the
-		// capability for the page, so it cannot be written to the log.
-		slog.Error("clean up page files", "error", strings.ReplaceAll(err.Error(), id, redactedID))
+		slog.Error("clean up page files", "page_id", redactedID, "error", redactError(err, id))
 		return
 	}
 	if _, err := s.db.Exec(`UPDATE pages SET files_removed = 1 WHERE id = ?`, id); err != nil {
-		slog.Error("record page file removal", "error", strings.ReplaceAll(err.Error(), id, redactedID))
+		slog.Error("record page file removal", "page_id", redactedID, "error", redactError(err, id))
+	}
+}
+
+// expireIfDue marks one page expired and reclaims its files, but only if it is
+// still due. A replace or expiry change may have extended it since the caller
+// read the row, and then it reports false.
+func (s *Server) expireIfDue(id string) bool {
+	now := time.Now().UTC().Format(time.RFC3339)
+	result, err := s.db.Exec(`UPDATE pages SET status='expired' WHERE id=? AND status='active' AND expires_at IS NOT NULL AND expires_at<=?`, id, now)
+	if err != nil {
+		return false
+	}
+	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
+		return false
+	}
+	s.reclaimPageFiles(id)
+	return true
+}
+
+func (s *Server) versionPath(id string, version int) string {
+	return filepath.Join(s.cfg.DataDir, "pages", id, fmt.Sprintf("v%d", version))
+}
+
+// sweepOrphanedPages removes page directories with no live row and version
+// directories the row no longer points at. A crash between moving content into
+// place and recording it leaves these behind, and a stale next version would
+// otherwise block every later replace of that page.
+func (s *Server) sweepOrphanedPages() {
+	root := filepath.Join(s.cfg.DataDir, "pages")
+	entries, err := os.ReadDir(root)
+	if err != nil {
+		return
+	}
+	for _, entry := range entries {
+		if entry.IsDir() && validID(entry.Name()) {
+			s.sweepPageDir(root, entry.Name())
+		}
+	}
+}
+
+// settled reports whether a directory is old enough that no upload in any
+// process can still be moving it into place. contentMu only covers this one.
+func settled(path string) bool {
+	info, err := os.Stat(path)
+	return err == nil && info.ModTime().Before(time.Now().Add(-stagingGrace))
+}
+
+func (s *Server) sweepPageDir(root, id string) {
+	s.contentMu.Lock()
+	defer s.contentMu.Unlock()
+	var status string
+	var version int
+	err := s.db.QueryRow(`SELECT status, content_version FROM pages WHERE id = ?`, id).Scan(&status, &version)
+	if errors.Is(err, sql.ErrNoRows) {
+		if !settled(filepath.Join(root, id)) {
+			return
+		}
+		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
+			slog.Error("sweep orphaned page", "page_id", redactedID, "error", redactError(err, id))
+		}
+		return
+	}
+	if err != nil || status != "active" {
+		// expired and deleted pages are reclaimed by their own sweep.
+		return
+	}
+	versions, err := os.ReadDir(filepath.Join(root, id))
+	if err != nil {
+		return
+	}
+	current := filepath.Base(s.versionPath(id, version))
+	for _, entry := range versions {
+		if entry.Name() == current || !settled(filepath.Join(root, id, entry.Name())) {
+			continue
+		}
+		if err := os.RemoveAll(filepath.Join(root, id, entry.Name())); err != nil {
+			slog.Error("sweep stale page version", "page_id", redactedID, "error", redactError(err, id))
+		}
 	}
 }
 

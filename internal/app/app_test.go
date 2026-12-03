@@ -396,11 +396,14 @@ func TestArtifactPolicyFollowsContentType(t *testing.T) {
 		"index.html":  `<a href="plan.pdf">Read the plan</a>`,
 		"plan.pdf":    "%PDF-1.4\n%%EOF",
 		"diagram.svg": `<svg xmlns="http://www.w3.org/2000/svg"></svg>`,
+		"feed.xml":    `<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`,
+		"data.bin":    "raw",
+		"clip.wav":    "RIFF",
 	})
 	created := uploadTestFile(t, web.URL, "site.zip", archive, "")
 
-	// The policy is deliberately withheld from passive types such as PDF: the
-	// sandbox directive blocks the browser's built-in viewer.
+	// browsers run script in XML documents too, so only types opened in a
+	// built-in viewer go without the policy, which would break that viewer.
 	for _, test := range []struct {
 		path          string
 		contentType   string
@@ -408,6 +411,9 @@ func TestArtifactPolicyFollowsContentType(t *testing.T) {
 	}{
 		{"plan.pdf", "application/pdf", false},
 		{"diagram.svg", "image/svg+xml", true},
+		{"feed.xml", "text/xml", true},
+		{"data.bin", "application/octet-stream", true},
+		{"clip.wav", "audio/", false},
 	} {
 		t.Run(test.path, func(t *testing.T) {
 			resp, err := http.Get(web.URL + "/p/" + created.ID + "/" + test.path)
@@ -425,6 +431,65 @@ func TestArtifactPolicyFollowsContentType(t *testing.T) {
 				t.Fatalf("content policy = %q, expects policy = %t", got, test.expectsPolicy)
 			}
 		})
+	}
+}
+
+func TestServiceWorkerScriptsAreRefused(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	created := uploadTestFile(t, web.URL, "site.zip", zipBytes(t, map[string]string{"index.html": "ok", "sw.js": "self.onfetch=()=>{}"}), "")
+
+	req, _ := http.NewRequest(http.MethodGet, web.URL+"/p/"+created.ID+"/sw.js", nil)
+	req.Header.Set("Service-Worker", "script")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("service worker script status = %d, want 403", resp.StatusCode)
+	}
+}
+
+func TestConcurrentReplacesAllSucceed(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token", UploadsPerMinute: 100, MaxConcurrent: 8})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	created := uploadTestFile(t, web.URL, "page.html", []byte("<h1>v1</h1>"), "")
+
+	// a version directory left by a crash between rename and update must not
+	// block the page.
+	if err := os.MkdirAll(s.versionPath(created.ID, 2), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	statuses := make(chan int, 6)
+	for i := 0; i < cap(statuses); i++ {
+		go func() {
+			resp := rawReplace(t, web.URL, created.ID, []byte("<h1>next</h1>"))
+			resp.Body.Close()
+			statuses <- resp.StatusCode
+		}()
+	}
+	for i := 0; i < cap(statuses); i++ {
+		if status := <-statuses; status != http.StatusOK {
+			t.Fatalf("concurrent replace status = %d, want 200", status)
+		}
+	}
+	p, err := s.getPageRecord(created.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.ContentVersion != 1+cap(statuses) {
+		t.Fatalf("content version = %d, want %d", p.ContentVersion, 1+cap(statuses))
 	}
 }
 
@@ -691,6 +756,32 @@ func TestExtractsAndUpdatesTitleAndExpiry(t *testing.T) {
 	}
 	if updated.TTLSeconds != int64((3*24*time.Hour)/time.Second) {
 		t.Fatalf("ttl = %d", updated.TTLSeconds)
+	}
+}
+
+func TestExpiryCanBeSetToNeverWhenAllowed(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "http://example.test", UploadToken: "test-token", MaxExpiry: expiryUnlimited})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	created := uploadTestFile(t, web.URL, "page.html", []byte("<h1>x</h1>"), "")
+
+	req, _ := http.NewRequest(http.MethodPatch, web.URL+"/api/v1/pages/"+created.ID, strings.NewReader(`{"expires_in":"never"}`))
+	req.Header.Set("Authorization", "Bearer test-token")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	var updated page
+	if err := json.NewDecoder(resp.Body).Decode(&updated); err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != http.StatusOK || updated.ExpiresAt != nil || updated.TTLSeconds != -1 {
+		t.Fatalf("status = %d, page = %+v", resp.StatusCode, updated)
 	}
 }
 

@@ -256,6 +256,34 @@ func TestSweepReclaimsOrphanedStagingEntries(t *testing.T) {
 	}
 }
 
+func TestRestartKeepsStoredTTL(t *testing.T) {
+	dir := t.TempDir()
+	s, err := New(Config{DataDir: dir, PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	id := strings.Repeat("T", 22)
+	// a one day page whose expiry a replace pushed to ten days after creation
+	if _, err := s.db.Exec(`INSERT INTO pages(id,created_at,updated_at,expires_at,size_bytes,ttl_seconds) VALUES(?,'2026-01-01T00:00:00Z','2026-01-10T00:00:00Z','2026-01-11T00:00:00Z',1,86400)`, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	s, err = New(Config{DataDir: dir, PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	var ttl int64
+	if err := s.db.QueryRow(`SELECT ttl_seconds FROM pages WHERE id=?`, id).Scan(&ttl); err != nil {
+		t.Fatal(err)
+	}
+	if ttl != 86400 {
+		t.Fatalf("ttl after restart = %d, want 86400", ttl)
+	}
+}
+
 func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 	dir := t.TempDir()
 	if err := os.MkdirAll(filepath.Join(dir, "pages"), 0o750); err != nil {
