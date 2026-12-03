@@ -4,18 +4,18 @@
 
 - Public URL: <https://seol.semyon.ie>
 - Local origin: `http://127.0.0.1:8788`
-- Application container: `seol`
-- Tunnel container: `seol-tunnel`
+- Application container: `seol`, image `seol:<short commit>`
 - Persistent Docker volume: `seol-data`
 - Restart policy: `unless-stopped`
 
-The application serves static uploads only. Publishing and management requests
-require `SEOL_TOKEN`; the Cloudflare connector uses a
-separate tunnel token. Keep both out of the repository and command output.
+Public traffic reaches `seol` through the shared ingress stack in the private
+`server-stacks` repository: a Cloudflare Tunnel in front of an nginx container,
+which reaches Seol over the internal `edge-seol` network. Seol has no tunnel
+container of its own in production. Publishing and management requests require
+`SEOL_TOKEN`. Keep it out of the repository and command output.
 
-The checked-in `compose.yaml` is the preferred reproducible deployment. The
-current live tunnel was initially started manually with host networking and
-forwards to the local origin.
+The checked-in `compose.yaml`, with its optional `tunnel` profile, is for a
+standalone installation, not for the live service.
 
 ## Routine checks
 
@@ -24,7 +24,6 @@ curl --fail http://127.0.0.1:8788/health
 curl --fail https://seol.semyon.ie/health
 docker ps --filter name=seol
 docker logs --tail 100 seol
-docker logs --tail 100 seol-tunnel
 ```
 
 With the CLI configured and the API token available:
@@ -38,21 +37,20 @@ seol list --server https://seol.semyon.ie
 and deleted page counts, stored file and byte totals, and the nearest active
 expiry.
 
-## Upgrade
+## Deployment
 
-Before changing the live service:
+Jenkins deploys every push to `main`. The job and its pipeline live in
+`server-stacks` (`jenkins/seol/Jenkinsfile`). It waits for GitHub CI on the
+commit, builds `seol:<short commit>`, smoke-tests a disposable candidate,
+then stops `seol`, renames it to `seol-previous` and starts the new image with
+the same environment, port mapping and `seol-data` volume. If the new
+container fails its health check, the job puts `seol-previous` back. Once the
+public health check and homepage pass, `seol-previous` is removed.
 
-1. Run `make check`.
-2. Build a versioned image; do not replace the rollback image tag.
-3. Preserve `SEOL_TOKEN`, `SEOL_PUBLIC_BASE_URL`, expiry settings, and
-   the upload rate/proxy settings and `seol-data:/data` mount.
-4. Start the replacement with host port `127.0.0.1:8788` mapped to container
-   port `8080`.
-5. Verify local health, public health, and an authenticated `seol stats`.
-6. Keep the previous stopped container until the new version has settled.
+Other branches get CI but are not deployed.
 
-For a clean installation, copy `.env.example` to `.env`, set both tokens and
-the public base URL, then use:
+For a clean standalone installation, copy `.env.example` to `.env`, set both
+tokens and the public base URL, then use:
 
 ```bash
 docker compose --profile tunnel up --build -d
@@ -60,14 +58,12 @@ docker compose --profile tunnel up --build -d
 
 ## Rollback
 
-The Seol v2 migration retains the previous PageDrop application container under
-a dated rollback name and leaves the original `pagedrop-data` volume untouched.
-Use `docker ps -a` and `docker volume ls` to identify those rollback resources.
-
-To roll back, stop the current `seol`, give it a unique diagnostic name,
-rename the selected stopped container to `seol`, and start it. Confirm
-`/health` locally and publicly afterward. Do not delete `seol-data`; all
-releases share it.
+Every deployed commit keeps its `seol:<short commit>` image. To roll back,
+revert the change on `main` and let Jenkins deploy again. In an emergency,
+start an earlier image by hand with the same environment, `-p
+127.0.0.1:8788:8080`, `-v seol-data:/data`, and `docker network connect
+edge-seol seol`, then confirm `/health` locally and publicly. Do not delete
+`seol-data`. Every release shares it.
 
 ## Backup
 
@@ -76,18 +72,7 @@ files. Back up the complete volume consistently. The simplest safe procedure is
 to stop `seol`, snapshot or copy the volume, and then restart it. The tunnel
 may remain running during this short maintenance window.
 
-## CI and management scope
-
-GitHub Actions runs `go vet`, race-enabled tests, formatting checks, and a
-Docker build for every push and pull request. Jenkins handles production
-deployment from `main`: it repeats those checks, builds a commit-tagged image,
-smoke-tests a disposable candidate, deploys with the existing `seol-data`
-volume, retains the previous container for rollback, and verifies the public
-health endpoint and homepage.
-
-The Jenkins job and its source-controlled pipeline live in the private
-`server-stacks` repository. Branches other than `main` receive CI but are not
-deployed.
+## Management scope
 
 There is deliberately no web admin dashboard. The authenticated CLI provides
 the useful management surface without adding sessions, cookies, or another
