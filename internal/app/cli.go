@@ -90,7 +90,7 @@ func ConfigureCLI(args []string) error {
 func resolveServer(server string) (string, error) {
 	server = strings.TrimRight(strings.TrimSpace(server), "/")
 	if server == "" {
-		return "", errors.New("Seol server is not configured; run: seol configure --server https://your-seol-host")
+		return "", errors.New("no Seol server is configured; run: seol configure --server https://your-seol-host")
 	}
 	return server, nil
 }
