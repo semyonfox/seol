@@ -23,6 +23,13 @@ jobs:
       - run: go vet ./...
       - run: go test -race ./...
       - run: test -z "$(gofmt -l cmd internal)"
+      - name: Check the tag matches package.json
+        run: |
+          pkg=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_REF_NAME#v}" != "$pkg" ]; then
+            echo "tag $GITHUB_REF_NAME does not match package.json $pkg" >&2
+            exit 1
+          fi
       - run: npm test
       - run: npm pack --dry-run
 
@@ -102,3 +109,21 @@ jobs:
       - uses: softprops/action-gh-release@v2
         with:
           files: dist/*
+
+  # the npm launcher downloads this tag's release assets, so it only goes out once they exist.
+  # npm accepts it through trusted publishing (github oidc), no npm token is stored. the
+  # package's trusted publisher on npmjs.com must name this repo and release.yml
+  npm:
+    needs: publish
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+      # trusted publishing needs npm 11.5.1 or newer, which node 24 ships
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          registry-url: https://registry.npmjs.org
+      - run: npm publish --provenance
