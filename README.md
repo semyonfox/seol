@@ -20,8 +20,10 @@ Expires: 2026-07-29T20:00:00Z
 Seol deliberately runs no uploaded server-side code. Self-contained HTML may
 use inline CSS and contained inline JavaScript for buttons, filters, charts,
 and other page-local interactions. Scripts run in an opaque-origin sandbox
-without storage, cookies, networking, workers, forms, framing, navigation, or
-programmatic clipboard access. External scripts and modules are blocked.
+without storage, cookies, fetch or XHR, workers, forms, framing, popups, or
+programmatic clipboard access. External scripts and modules are blocked. A
+script can still send its visitor to another URL, so treat a page as able to
+pass on what it shows.
 
 ## Why Seol exists
 
@@ -52,8 +54,8 @@ file store.
 - 128-bit URL-safe random page identifiers
 - Accountless publisher token stored only on each configured client
 - Same-source publishing updates the existing URL; `--new` creates another
-- Opaque-origin CSP contains inline JavaScript and blocks storage, networking,
-  forms, framing, navigation, popups, active embeds, and workers
+- Opaque-origin CSP contains inline JavaScript and blocks storage, fetch and
+  XHR, forms, framing, popups, active embeds, and workers
 - SQLite metadata and filesystem content storage
 - Configurable expiry with automatic cleanup
 - Atomic page replacement without changing the URL
@@ -146,7 +148,7 @@ seol publish --new ./report-site
 # Never expire; requires the server to run with SEOL_MAX_EXPIRY=never
 seol publish --expires never ./report-site
 
-# Manage pages
+# Manage pages (add --all to include expired and deleted pages)
 seol list
 # See local metadata for pages published from this machine, including source paths
 seol history
@@ -157,7 +159,10 @@ seol expiry PAGE_ID 3d
 seol delete PAGE_ID
 ```
 
-Directories and ZIP archives must contain `index.html` at their root. Use
+Directories and ZIP archives must contain `index.html` at their root. When
+publishing a directory, files and folders whose names start with a dot, such as
+`.env` and `.git`, are left out. If the page remembered for a source has
+expired or been deleted, publishing that source again creates a new page. Use
 relative asset URLs such as `assets/chart.svg`; root-relative URLs such as
 `/assets/chart.svg` refer to the Seol host root and will not work beneath a
 page URL.
@@ -214,10 +219,13 @@ docker compose --profile tunnel up --build -d
 ```
 
 Uploaded pages are arbitrary untrusted content. Seol permits inline JavaScript
-inside an opaque-origin CSP sandbox while blocking storage, cookies, external
-network connections, external scripts, forms, framing, workers, popups,
-navigation, and programmatic clipboard access. Normal text selection and the
-browser's copy command still work. Request logs redact page identifiers, since
+inside an opaque-origin CSP sandbox while blocking storage, cookies, fetch and
+XHR, external scripts, forms, framing, workers, popups, and programmatic
+clipboard access. Normal text selection and the browser's copy command still
+work. CSP cannot stop a script from navigating its own tab, and browsers do
+not apply it to WebRTC, so a page can still carry what it shows to another
+site. The policy applies to every served file except PDFs, and service worker
+registration is refused. Request logs redact page identifiers, since
 the identifier is what grants access to a page. A separate content domain remains useful
 defence in depth but is not required for this contained-interaction model.
 Never place authentication cookies on the content hostname. Seol itself uses
@@ -227,8 +235,8 @@ Cloudflare Tunnel.
 
 ## Interactive choices
 
-A published page cannot submit a form or reach the network, so it cannot send an
-answer back. It can still *ask* one, and it does not need JavaScript to do so:
+A published page cannot submit a form or fetch, so it cannot post an answer
+back. It can still *ask* one, and it does not need JavaScript to do so:
 radio and checkbox inputs change the CSS `:checked` state, and a sibling
 selector can reveal a different block of text for each selection. The same
 pattern works in a page that uses no script at all.

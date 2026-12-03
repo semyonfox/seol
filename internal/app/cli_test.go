@@ -1,16 +1,18 @@
 package app
 
 import (
+	"archive/zip"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"testing"
 	"time"
 )
 
-func TestConfigurePreservesStoredToken(t *testing.T) {
+func TestConfigureKeepsTokenOnlyForTheSameServer(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SEOL_SERVER", "")
 	t.Setenv("SEOL_TOKEN", "")
@@ -18,12 +20,45 @@ func TestConfigurePreservesStoredToken(t *testing.T) {
 	if err := ConfigureCLI([]string{"--server", "https://old.example", "--token", "stored-admin-token"}); err != nil {
 		t.Fatal(err)
 	}
+	if err := ConfigureCLI([]string{"--server", "https://old.example/"}); err != nil {
+		t.Fatal(err)
+	}
+	if cfg := loadClientConfig(); cfg.Token != "stored-admin-token" {
+		t.Fatalf("reconfiguring the same server dropped the token: %+v", cfg)
+	}
 	if err := ConfigureCLI([]string{"--server", "https://new.example"}); err != nil {
 		t.Fatal(err)
 	}
-	cfg := loadClientConfig()
-	if cfg.Server != "https://new.example" || cfg.Token != "stored-admin-token" {
-		t.Fatalf("config = %+v", cfg)
+	if cfg := loadClientConfig(); cfg.Server != "https://new.example" || cfg.Token != "" {
+		t.Fatalf("token followed the server change: %+v", cfg)
+	}
+
+	if err := ConfigureCLI([]string{"--server", "https://new.example", "--token", "new-token"}); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SEOL_SERVER", "https://elsewhere.example")
+	if cfg := loadClientConfig(); cfg.Token != "" {
+		t.Fatalf("stored token sent to a server override: %+v", cfg)
+	}
+}
+
+func TestEmptyPageStateIsTreatedAsNew(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	path, err := clientPageStatePath()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := writePrivateFile(path, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadClientPageState(); err != nil {
+		t.Fatalf("empty state file: %v", err)
+	}
+	if err := writePrivateFile(path, []byte("{")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := loadClientPageState(); err == nil {
+		t.Fatal("corrupt state file was silently treated as empty")
 	}
 }
 
@@ -65,7 +100,7 @@ func TestSaveClientPageStateRestrictsExistingFilePermissions(t *testing.T) {
 	if err := os.WriteFile(path, []byte("{}"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := saveClientPageState(clientPageState{Pages: map[string]string{}, History: map[string]clientPageEntry{}}); err != nil {
+	if err := updateClientPageState(func(*clientPageState) {}); err != nil {
 		t.Fatal(err)
 	}
 	info, err := os.Stat(path)
@@ -87,7 +122,7 @@ func TestClientRequestHasTimeout(t *testing.T) {
 	}))
 	defer server.Close()
 
-	_, err := clientRequest(http.MethodGet, server.URL, "test-token")
+	_, err := clientRequest(http.MethodGet, server.URL, "test-token", nil)
 	if err == nil || !strings.Contains(err.Error(), "Client.Timeout") {
 		t.Fatalf("error = %v", err)
 	}
@@ -118,7 +153,7 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 	if err := UploadCLI([]string{"--quiet", source}); err != nil {
 		t.Fatal(err)
 	}
-	state := loadClientPageState()
+	state := mustLoadClientPageState(t)
 	key, err := sourceStateKey(web.URL, source)
 	if err != nil {
 		t.Fatal(err)
@@ -145,7 +180,7 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 	if err := UploadCLI([]string{"--quiet", "--new", source}); err != nil {
 		t.Fatal(err)
 	}
-	state = loadClientPageState()
+	state = mustLoadClientPageState(t)
 	if state.Pages[key] == id {
 		t.Fatal("--new did not remember a new page")
 	}
@@ -161,6 +196,79 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 	}
 }
 
+func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_TOKEN", "publisher-token")
+	server, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "publisher-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, server)
+	web := httptest.NewServer(server.httpServer.Handler)
+	defer web.Close()
+	t.Setenv("SEOL_SERVER", web.URL)
+
+	source := filepath.Join(t.TempDir(), "report.html")
+	if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UploadCLI([]string{"--quiet", source}); err != nil {
+		t.Fatal(err)
+	}
+	key, err := sourceStateKey(web.URL, source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first := mustLoadClientPageState(t).Pages[key]
+	// deleted on the server only, as happens when a page expires
+	if _, err := server.db.Exec(`UPDATE pages SET status='deleted' WHERE id=?`, first); err != nil {
+		t.Fatal(err)
+	}
+	if err := UploadCLI([]string{"--quiet", source}); err != nil {
+		t.Fatalf("publish after the remembered page was deleted: %v", err)
+	}
+	second := mustLoadClientPageState(t).Pages[key]
+	if second == "" || second == first {
+		t.Fatalf("remembered page = %q, want a new page instead of %q", second, first)
+	}
+}
+
+func TestDirectoryPublishSkipsHiddenFiles(t *testing.T) {
+	dir := t.TempDir()
+	for name, content := range map[string]string{
+		"index.html":  "<h1>site</h1>",
+		".env":        "API_KEY=secret",
+		".git/config": "url = https://user:token@example.test",
+		"css/app.css": "body{}",
+	} {
+		path := filepath.Join(dir, filepath.FromSlash(name))
+		if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	archive, skipped, cleanup, err := uploadPath(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer cleanup()
+	reader, err := zip.OpenReader(archive)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reader.Close()
+	var names []string
+	for _, file := range reader.File {
+		names = append(names, file.Name)
+	}
+	sort.Strings(names)
+	if strings.Join(names, ",") != "css/app.css,index.html" || skipped != 2 {
+		t.Fatalf("archive = %v, skipped = %d", names, skipped)
+	}
+}
+
 func TestClientPageStateReadsLegacySourceMappings(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	dir, err := clientConfigDir()
@@ -173,10 +281,19 @@ func TestClientPageStateReadsLegacySourceMappings(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "pages.json"), []byte(`{"pages":{"key":"page-id"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	state := loadClientPageState()
+	state := mustLoadClientPageState(t)
 	if state.Pages["key"] != "page-id" || state.History == nil {
 		t.Fatalf("state = %+v", state)
 	}
+}
+
+func mustLoadClientPageState(t *testing.T) clientPageState {
+	t.Helper()
+	state, err := loadClientPageState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	return state
 }
 
 func closeTestServer(t *testing.T, server *Server) {

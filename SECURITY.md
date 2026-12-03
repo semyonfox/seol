@@ -15,14 +15,20 @@ substitute for authentication.
   database stores only a SHA-256-derived publisher identifier for attribution.
 - Artifact responses use `sandbox allow-scripts` without `allow-same-origin`.
   Inline CSS and classic inline JavaScript work, while storage, cookies,
-  external scripts, external connections, forms, framing, workers, popups,
-  navigation, active embeds, and programmatic clipboard access are blocked.
+  external scripts, fetch and XHR, forms, framing, workers, popups, active
+  embeds, and programmatic clipboard access are blocked. CSP cannot stop a
+  script from navigating its own tab, and browsers do not apply it to WebRTC,
+  so a page can still send what it shows elsewhere.
 - Artifacts are served with `Cross-Origin-Resource-Policy: cross-origin`. The
   sandbox gives each page an opaque origin, so a same-origin policy would block
   the page's own stylesheets and images. Artifacts are readable by anyone
   holding the unguessable URL, so this grants no additional access.
-- The policy is withheld from passive types such as `application/pdf`, whose
-  built-in browser viewer the sandbox directive would otherwise block.
+- The policy is sent on every artifact response except `application/pdf`,
+  whose built-in browser viewer the sandbox directive would otherwise block.
+  Browsers run script in XML documents too, so the policy is not limited to
+  HTML and SVG.
+- Requests for a service worker script under `/p/` are refused, so a page
+  cannot keep answering for its URL after it is deleted or expires.
 - Request logs redact page identifiers. A page ID is the capability that grants
   access to the page and must not reach a log.
 - Use a dedicated content hostname with no sensitive cookies.

@@ -13,135 +13,78 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
-	"strconv"
 	"strings"
 	"time"
+	"unicode"
 )
-
-type clientConfig struct{ Server, Token string }
-
-type clientPageState struct {
-	Pages   map[string]string          `json:"pages"`
-	History map[string]clientPageEntry `json:"history"`
-}
-
-// clientPageEntry is local convenience metadata. It deliberately never stores
-// uploaded content, so Seol remains a temporary handoff service.
-type clientPageEntry struct {
-	ID          string  `json:"id"`
-	URL         string  `json:"url"`
-	Server      string  `json:"server"`
-	Source      string  `json:"source"`
-	Title       string  `json:"title,omitempty"`
-	PublishedAt string  `json:"published_at"`
-	ExpiresAt   *string `json:"expires_at,omitempty"`
-}
 
 var managementHTTPClient = &http.Client{Timeout: 30 * time.Second}
 
+// uploadHTTPClient allows for a full-size upload over a slow link, matching
+// the server's upload read timeout.
+var uploadHTTPClient = &http.Client{Timeout: uploadReadTimeout}
+
+// commandFlags are the options every server command shares.
+type commandFlags struct {
+	*flag.FlagSet
+	server, token *string
+	json          *bool
+}
+
+func newCommandFlags(name string) commandFlags {
+	flags := flag.NewFlagSet(name, flag.ContinueOnError)
+	return commandFlags{
+		FlagSet: flags,
+		server:  flags.String("server", loadClientConfig().Server, "Seol server URL"),
+		token:   flags.String("token", "", "publisher token (default: the token configured for --server)"),
+		json:    flags.Bool("json", false, "print JSON"),
+	}
+}
+
+// endpoint resolves the token for the chosen server, checks there is one, and
+// joins path onto the server.
+func (f commandFlags) endpoint(path string) (string, error) {
+	server, err := resolveServer(*f.server)
+	if err != nil {
+		return "", err
+	}
+	if *f.token == "" {
+		*f.token = clientTokenFor(server)
+	}
+	if *f.token == "" {
+		return "", errors.New("Seol token is not configured for " + server)
+	}
+	return server + path, nil
+}
+
 func ConfigureCLI(args []string) error {
-	current := loadClientConfig()
+	stored := readClientConfigFile()
 	flags := flag.NewFlagSet("configure", flag.ContinueOnError)
-	server := flags.String("server", current.Server, "Seol server URL")
-	token := flags.String("token", "", "upload token")
+	server := flags.String("server", stored.serverOrDefault(), "Seol server URL")
+	token := flags.String("token", "", "publisher token")
 	if err := flags.Parse(args); err != nil {
 		return err
 	}
-	if *server == "" {
+	resolved, err := resolveServer(*server)
+	if err != nil {
 		return errors.New("usage: seol configure [--server URL] [--token TOKEN]")
 	}
-	dir, err := clientConfigDir()
+	next := clientConfig{Server: resolved, Token: *token}
+	// a stored token belongs to the server it was stored for. Carrying it to a
+	// new server would hand it to whoever runs that host.
+	if next.Token == "" && stored.Token != "" {
+		if sameServer(stored.serverOrDefault(), resolved) {
+			next.Token = stored.Token
+		} else {
+			fmt.Fprintln(os.Stderr, "The server changed, so the stored token was not kept. Run seol configure --token TOKEN for the new server.")
+		}
+	}
+	path, err := writeClientConfig(next)
 	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	content := fmt.Sprintf("server = %s\n", strconv.Quote(strings.TrimRight(*server, "/")))
-	tokenToStore := *token
-	if tokenToStore == "" {
-		tokenToStore = readClientConfigFile().Token
-	}
-	if tokenToStore != "" {
-		content += fmt.Sprintf("token = %s\n", strconv.Quote(tokenToStore))
-	}
-	path := filepath.Join(dir, "config.toml")
-	if err := writePrivateFile(path, []byte(content)); err != nil {
 		return err
 	}
 	fmt.Println("Saved configuration to", path)
 	return nil
-}
-
-func writePrivateFile(path string, content []byte) error {
-	file, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
-	if err != nil {
-		return err
-	}
-	if err := file.Chmod(0o600); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Truncate(0); err != nil {
-		file.Close()
-		return err
-	}
-	if _, err := file.Write(content); err != nil {
-		file.Close()
-		return err
-	}
-	return file.Close()
-}
-
-// defaultServer is the instance a client talks to when nothing else is
-// configured. Forks and self-hosters can point their own builds elsewhere with
-// -ldflags "-X github.com/semyonfox/seol/internal/app.defaultServer=https://host".
-var defaultServer = "https://seol.semyon.ie"
-
-func loadClientConfig() clientConfig {
-	c := clientConfig{Server: os.Getenv("SEOL_SERVER"), Token: os.Getenv("SEOL_TOKEN")}
-	stored := readClientConfigFile()
-	if os.Getenv("SEOL_SERVER") == "" && stored.Server != "" {
-		c.Server = stored.Server
-	}
-	// An explicitly configured server always wins; the default only applies
-	// when the environment and the config file are both silent.
-	if c.Server == "" {
-		c.Server = defaultServer
-	}
-	if os.Getenv("SEOL_TOKEN") == "" {
-		c.Token = stored.Token
-	}
-	return c
-}
-
-func readClientConfigFile() clientConfig {
-	var c clientConfig
-	dir, err := clientConfigDir()
-	if err != nil {
-		return c
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "config.toml"))
-	if err != nil {
-		return c
-	}
-	for _, line := range strings.Split(string(data), "\n") {
-		parts := strings.SplitN(line, "=", 2)
-		if len(parts) != 2 {
-			continue
-		}
-		value, err := strconv.Unquote(strings.TrimSpace(parts[1]))
-		if err != nil {
-			continue
-		}
-		switch strings.TrimSpace(parts[0]) {
-		case "server":
-			c.Server = value
-		case "token":
-			c.Token = value
-		}
-	}
-	return c
 }
 
 func resolveServer(server string) (string, error) {
@@ -150,15 +93,6 @@ func resolveServer(server string) (string, error) {
 		return "", errors.New("Seol server is not configured; run: seol configure --server https://your-seol-host")
 	}
 	return server, nil
-}
-
-// checkedEndpoint validates the server and appends an already-trusted path.
-func checkedEndpoint(server, path string) (string, error) {
-	base, err := resolveServer(server)
-	if err != nil {
-		return "", err
-	}
-	return base + path, nil
 }
 
 // pathSafeID guards page identifiers before they are interpolated into a URL
@@ -170,90 +104,18 @@ func pathSafeID(id string) (string, error) {
 	return id, nil
 }
 
-func clientConfigDir() (string, error) {
-	dir, err := os.UserConfigDir()
-	if err != nil {
-		return "", err
-	}
-	return filepath.Join(dir, "seol"), nil
-}
-
-func sourceStateKey(server, source string) (string, error) {
-	absolute, err := canonicalSourcePath(source)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(server, "/") + "\n" + absolute, nil
-}
-
-func canonicalSourcePath(source string) (string, error) {
-	absolute, err := filepath.Abs(source)
-	if err != nil {
-		return "", err
-	}
-	absolute, err = filepath.EvalSymlinks(absolute)
-	if err != nil {
-		return "", err
-	}
-	return filepath.Clean(absolute), nil
-}
-
-func loadClientPageState() clientPageState {
-	state := clientPageState{Pages: make(map[string]string), History: make(map[string]clientPageEntry)}
-	dir, err := clientConfigDir()
-	if err != nil {
-		return state
-	}
-	data, err := os.ReadFile(filepath.Join(dir, "pages.json"))
-	if err != nil {
-		return state
-	}
-	if json.Unmarshal(data, &state) != nil {
-		return clientPageState{Pages: make(map[string]string), History: make(map[string]clientPageEntry)}
-	}
-	if state.Pages == nil {
-		state.Pages = make(map[string]string)
-	}
-	if state.History == nil {
-		state.History = make(map[string]clientPageEntry)
-	}
-	return state
-}
-
-func saveClientPageState(state clientPageState) error {
-	dir, err := clientConfigDir()
-	if err != nil {
-		return err
-	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return err
-	}
-	data, err := json.MarshalIndent(state, "", "  ")
-	if err != nil {
-		return err
-	}
-	data = append(data, '\n')
-	// This file is convenience state rather than authority. A direct write works
-	// consistently on Windows, where renaming over an existing file does not.
-	return writePrivateFile(filepath.Join(dir, "pages.json"), data)
-}
-
 func UploadCLI(args []string) error { return uploadCommand(http.MethodPost, "", args) }
+
 func ReplaceCLI(args []string) error {
 	if len(args) == 0 {
 		return errors.New("usage: seol replace PAGE_ID [options] FILE_OR_DIRECTORY")
 	}
-	id := args[0]
-	return uploadCommand(http.MethodPut, id, args[1:])
+	return uploadCommand(http.MethodPut, args[0], args[1:])
 }
 
 func uploadCommand(method, id string, args []string) error {
-	cfg := loadClientConfig()
-	flags := flag.NewFlagSet(strings.ToLower(method), flag.ContinueOnError)
-	server := flags.String("server", cfg.Server, "Seol server URL")
-	token := flags.String("token", cfg.Token, "upload token")
+	flags := newCommandFlags(strings.ToLower(method))
 	quiet := flags.Bool("quiet", false, "print only the URL")
-	jsonOutput := flags.Bool("json", false, "print JSON")
 	expires := flags.String("expires", "", "expiry such as 7d or never")
 	title := flags.String("title", "", "page title")
 	forceNew := flags.Bool("new", false, "create a new page instead of updating the page remembered for this source")
@@ -263,111 +125,86 @@ func uploadCommand(method, id string, args []string) error {
 	if flags.NArg() != 1 {
 		return errors.New("provide one HTML file, ZIP archive, or directory")
 	}
-	if *token == "" {
-		return errors.New("Seol token is not configured")
-	}
-	resolvedServer, err := resolveServer(*server)
+	pagesEndpoint, err := flags.endpoint("/api/v1/pages")
 	if err != nil {
 		return err
 	}
-	sourcePath := flags.Arg(0)
-	stateKey, err := sourceStateKey(resolvedServer, sourcePath)
+	server := strings.TrimSuffix(pagesEndpoint, "/api/v1/pages")
+	source, err := canonicalSourcePath(flags.Arg(0))
 	if err != nil {
 		return err
 	}
-	sourceLocation, err := canonicalSourcePath(sourcePath)
+	stateKey := server + "\n" + source
+	state, err := loadClientPageState()
 	if err != nil {
 		return err
 	}
-	state := loadClientPageState()
+	remembered := false
 	if method == http.MethodPost && !*forceNew {
 		if rememberedID := state.Pages[stateKey]; rememberedID != "" {
-			method, id = http.MethodPut, rememberedID
+			method, id, remembered = http.MethodPut, rememberedID, true
 		}
 	}
-	path, cleanup, err := uploadPath(sourcePath)
+	body, contentType, err := uploadBody(source, map[string]string{"expires_in": *expires, "title": *title})
 	if err != nil {
 		return err
 	}
-	defer cleanup()
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer file.Close()
-	var body bytes.Buffer
-	writer := multipart.NewWriter(&body)
-	uploadName := filepath.Base(sourcePath)
-	if info, statErr := os.Stat(sourcePath); statErr == nil && info.IsDir() {
-		uploadName += ".zip"
-	}
-	part, err := writer.CreateFormFile("file", uploadName)
-	if err != nil {
-		return err
-	}
-	if _, err = io.Copy(part, file); err != nil {
-		return err
-	}
-	if *expires != "" {
-		_ = writer.WriteField("expires_in", *expires)
-	}
-	if *title != "" {
-		_ = writer.WriteField("title", *title)
-	}
-	if err = writer.Close(); err != nil {
-		return err
-	}
-	endpoint := resolvedServer + "/api/v1/pages"
-	if method == http.MethodPut {
-		safeID, idErr := pathSafeID(id)
-		if idErr != nil {
-			return idErr
+	endpointFor := func(method, id string) (string, error) {
+		if method == http.MethodPost {
+			return pagesEndpoint, nil
 		}
-		endpoint += "/" + safeID + "/content"
+		safeID, err := pathSafeID(id)
+		return pagesEndpoint + "/" + safeID + "/content", err
 	}
-	req, err := http.NewRequest(method, endpoint, &body)
+	endpoint, err := endpointFor(method, id)
 	if err != nil {
 		return err
 	}
-	req.Header.Set("Content-Type", writer.FormDataContentType())
-	if *token != "" {
-		req.Header.Set("Authorization", "Bearer "+*token)
-	}
-	resp, err := managementHTTPClient.Do(req)
+	status, responseBody, err := sendUpload(method, endpoint, *flags.token, body, contentType)
 	if err != nil {
 		return err
 	}
-	defer resp.Body.Close()
-	responseBody, _ := io.ReadAll(resp.Body)
+	if remembered && status == http.StatusNotFound {
+		// the remembered page expired or was deleted. Publishing means "give
+		// me a working link for this source", so start a new page.
+		fmt.Fprintln(os.Stderr, "The page remembered for this source has expired or was deleted, so a new page was created.")
+		method = http.MethodPost
+		if status, responseBody, err = sendUpload(method, pagesEndpoint, *flags.token, body, contentType); err != nil {
+			return err
+		}
+	}
 	expected := http.StatusCreated
 	if method == http.MethodPut {
 		expected = http.StatusOK
 	}
-	if resp.StatusCode != expected {
-		return fmt.Errorf("request failed (%s): %s", resp.Status, strings.TrimSpace(string(responseBody)))
+	if status != expected {
+		return fmt.Errorf("request failed (%d %s): %s", status, http.StatusText(status), printable(strings.TrimSpace(string(responseBody))))
 	}
 	var p page
 	if err = json.Unmarshal(responseBody, &p); err != nil {
 		return err
 	}
-	state.Pages[stateKey] = p.ID
-	state.History[stateKey] = clientPageEntry{
-		ID:          p.ID,
-		URL:         p.URL,
-		Server:      resolvedServer,
-		Source:      sourceLocation,
-		Title:       p.Title,
-		PublishedAt: time.Now().UTC().Format(time.RFC3339),
-		ExpiresAt:   p.ExpiresAt,
-	}
-	if err := saveClientPageState(state); err != nil {
+	err = updateClientPageState(func(state *clientPageState) {
+		state.Pages[stateKey] = p.ID
+		state.History[stateKey] = clientPageEntry{
+			ID:          p.ID,
+			URL:         p.URL,
+			Server:      server,
+			Source:      source,
+			Title:       p.Title,
+			PublishedAt: time.Now().UTC().Format(time.RFC3339),
+			ExpiresAt:   p.ExpiresAt,
+		}
+	})
+	if err != nil {
 		return fmt.Errorf("page published but local source state could not be saved: %w", err)
 	}
-	if *jsonOutput {
+	switch {
+	case *flags.json:
 		fmt.Println(strings.TrimSpace(string(responseBody)))
-	} else if *quiet {
+	case *quiet:
 		fmt.Println(p.URL)
-	} else {
+	default:
 		action := "Published"
 		if method == http.MethodPut {
 			action = "Updated"
@@ -377,25 +214,93 @@ func uploadCommand(method, id string, args []string) error {
 	return nil
 }
 
-func uploadPath(path string) (string, func(), error) {
+// uploadBody builds the multipart request once, so a retry can resend it.
+func uploadBody(source string, fields map[string]string) ([]byte, string, error) {
+	path, skipped, cleanup, err := uploadPath(source)
+	if err != nil {
+		return nil, "", err
+	}
+	defer cleanup()
+	if skipped > 0 {
+		fmt.Fprintf(os.Stderr, "Skipped %d hidden file(s) or folder(s) whose names start with a dot.\n", skipped)
+	}
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, "", err
+	}
+	defer file.Close()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	uploadName := filepath.Base(source)
+	if path != source {
+		uploadName += ".zip"
+	}
+	part, err := writer.CreateFormFile("file", uploadName)
+	if err != nil {
+		return nil, "", err
+	}
+	if _, err = io.Copy(part, file); err != nil {
+		return nil, "", err
+	}
+	for name, value := range fields {
+		if value != "" {
+			if err := writer.WriteField(name, value); err != nil {
+				return nil, "", err
+			}
+		}
+	}
+	if err = writer.Close(); err != nil {
+		return nil, "", err
+	}
+	return body.Bytes(), writer.FormDataContentType(), nil
+}
+
+func sendUpload(method, endpoint, token string, body []byte, contentType string) (int, []byte, error) {
+	req, err := http.NewRequest(method, endpoint, bytes.NewReader(body))
+	if err != nil {
+		return 0, nil, err
+	}
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := uploadHTTPClient.Do(req)
+	if err != nil {
+		return 0, nil, err
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	return resp.StatusCode, responseBody, err
+}
+
+// uploadPath returns a file to upload for path, zipping a directory into a
+// temporary archive. Hidden entries are left out, since a project directory
+// often holds .env files and .git credentials that must not become public.
+func uploadPath(path string) (upload string, skipped int, cleanup func(), err error) {
+	cleanup = func() {}
 	info, err := os.Stat(path)
 	if err != nil {
-		return "", func() {}, err
+		return "", 0, cleanup, err
 	}
 	if !info.IsDir() {
-		return path, func() {}, nil
+		return path, 0, cleanup, nil
 	}
 	if _, err := os.Stat(filepath.Join(path, "index.html")); err != nil {
-		return "", func() {}, errors.New("directory must contain index.html at its root")
+		return "", 0, cleanup, errors.New("directory must contain index.html at its root")
 	}
 	tmp, err := os.CreateTemp("", "seol-*.zip")
 	if err != nil {
-		return "", func() {}, err
+		return "", 0, cleanup, err
 	}
 	zw := zip.NewWriter(tmp)
 	err = filepath.WalkDir(path, func(item string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
+		}
+		if item != path && strings.HasPrefix(entry.Name(), ".") {
+			skipped++
+			if entry.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
 		}
 		if entry.Type()&os.ModeSymlink != 0 {
 			return fmt.Errorf("symbolic links are not supported: %s", item)
@@ -426,19 +331,98 @@ func uploadPath(path string) (string, func(), error) {
 			return err
 		}
 		_, copyErr := io.Copy(out, in)
-		closeErr := in.Close()
-		return errors.Join(copyErr, closeErr)
+		return errors.Join(copyErr, in.Close())
 	})
-	closeErr := zw.Close()
-	fileCloseErr := tmp.Close()
-	if err = errors.Join(err, closeErr, fileCloseErr); err != nil {
+	if err = errors.Join(err, zw.Close(), tmp.Close()); err != nil {
 		os.Remove(tmp.Name())
-		return "", func() {}, err
+		return "", 0, cleanup, err
 	}
-	return tmp.Name(), func() { _ = os.Remove(tmp.Name()) }, nil
+	return tmp.Name(), skipped, func() { _ = os.Remove(tmp.Name()) }, nil
 }
 
-func ListCLI(args []string) error { return metadataCommand("list", "", args) }
+func ListCLI(args []string) error {
+	flags := newCommandFlags("list")
+	all := flags.Bool("all", false, "include expired and deleted pages")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	path := "/api/v1/pages"
+	if *all {
+		path += "?status=all"
+	}
+	body, err := flags.get(path)
+	if err != nil || *flags.json {
+		return err
+	}
+	var result struct {
+		Pages []page `json:"pages"`
+	}
+	if err = json.Unmarshal(body, &result); err != nil {
+		return err
+	}
+	for _, p := range result.Pages {
+		printPage(p)
+	}
+	return nil
+}
+
+func InfoCLI(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: seol info PAGE_ID")
+	}
+	safeID, err := pathSafeID(args[0])
+	if err != nil {
+		return err
+	}
+	flags := newCommandFlags("info")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	body, err := flags.get("/api/v1/pages/" + safeID)
+	if err != nil || *flags.json {
+		return err
+	}
+	var p page
+	if err = json.Unmarshal(body, &p); err != nil {
+		return err
+	}
+	printPage(p)
+	return nil
+}
+
+func StatsCLI(args []string) error {
+	flags := newCommandFlags("stats")
+	if err := flags.Parse(args); err != nil {
+		return err
+	}
+	if flags.NArg() != 0 {
+		return errors.New("usage: seol stats [--json]")
+	}
+	body, err := flags.get("/api/v1/stats")
+	if err != nil || *flags.json {
+		return err
+	}
+	var result stats
+	if err := json.Unmarshal(body, &result); err != nil {
+		return err
+	}
+	fmt.Print(formatStats(result))
+	return nil
+}
+
+// get fetches path and prints the raw body when --json was given.
+func (f commandFlags) get(path string) ([]byte, error) {
+	endpoint, err := f.endpoint(path)
+	if err != nil {
+		return nil, err
+	}
+	body, err := clientRequest(http.MethodGet, endpoint, *f.token, nil)
+	if err == nil && *f.json {
+		fmt.Println(strings.TrimSpace(string(body)))
+	}
+	return body, err
+}
+
 func HistoryCLI(args []string) error {
 	flags := flag.NewFlagSet("history", flag.ContinueOnError)
 	jsonOutput := flags.Bool("json", false, "JSON output")
@@ -448,7 +432,10 @@ func HistoryCLI(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("usage: seol history [--json]")
 	}
-	state := loadClientPageState()
+	state, err := loadClientPageState()
+	if err != nil {
+		return err
+	}
 	entries := make([]clientPageEntry, 0, len(state.History))
 	for _, entry := range state.History {
 		entries = append(entries, entry)
@@ -463,47 +450,131 @@ func HistoryCLI(args []string) error {
 		return nil
 	}
 	for _, entry := range entries {
-		title := entry.Title
-		if title == "" {
-			title = "-"
-		}
-		fmt.Printf("%-22s  %-10s  %-20s  %s\n  %s\n", entry.ID, expiryDisplay(entry.ExpiresAt), title, entry.URL, entry.Source)
+		fmt.Printf("%-22s  %-10s  %-20s  %s\n  %s\n", entry.ID, expiryDisplay(entry.ExpiresAt), displayTitle(entry.Title), entry.URL, printable(entry.Source))
 	}
 	return nil
 }
-func StatsCLI(args []string) error {
-	cfg := loadClientConfig()
-	flags := flag.NewFlagSet("stats", flag.ContinueOnError)
-	server := flags.String("server", cfg.Server, "server URL")
-	token := flags.String("token", cfg.Token, "token")
-	jsonOutput := flags.Bool("json", false, "JSON output")
-	if err := flags.Parse(args); err != nil {
-		return err
+
+func DeleteCLI(args []string) error {
+	if len(args) == 0 {
+		return errors.New("usage: seol delete PAGE_ID")
 	}
-	if flags.NArg() != 0 {
-		return errors.New("usage: seol stats [--json]")
-	}
-	if *token == "" {
-		return errors.New("Seol token is not configured")
-	}
-	endpoint, err := checkedEndpoint(*server, "/api/v1/stats")
+	safeID, err := pathSafeID(args[0])
 	if err != nil {
 		return err
 	}
-	body, err := clientRequest(http.MethodGet, endpoint, *token)
+	flags := newCommandFlags("delete")
+	if err := flags.Parse(args[1:]); err != nil {
+		return err
+	}
+	endpoint, err := flags.endpoint("/api/v1/pages/" + safeID)
 	if err != nil {
 		return err
 	}
-	if *jsonOutput {
-		fmt.Println(string(body))
+	if _, err := clientRequest(http.MethodDelete, endpoint, *flags.token, nil); err != nil {
+		return err
+	}
+	// forget the page so the next publish of its source creates a new one.
+	err = updateClientPageState(func(state *clientPageState) {
+		for key, id := range state.Pages {
+			if id == safeID {
+				delete(state.Pages, key)
+				delete(state.History, key)
+			}
+		}
+	})
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "page deleted but local source state could not be updated:", err)
+	}
+	fmt.Println("Deleted:", safeID)
+	return nil
+}
+
+func ExpiryCLI(args []string) error {
+	if len(args) < 2 {
+		return errors.New("usage: seol expiry PAGE_ID DURATION")
+	}
+	safeID, err := pathSafeID(args[0])
+	if err != nil {
+		return err
+	}
+	flags := newCommandFlags("expiry")
+	if err := flags.Parse(args[2:]); err != nil {
+		return err
+	}
+	endpoint, err := flags.endpoint("/api/v1/pages/" + safeID)
+	if err != nil {
+		return err
+	}
+	payload, err := json.Marshal(map[string]string{"expires_in": args[1]})
+	if err != nil {
+		return err
+	}
+	body, err := clientRequest(http.MethodPatch, endpoint, *flags.token, payload)
+	if err != nil {
+		return err
+	}
+	if *flags.json {
+		fmt.Println(strings.TrimSpace(string(body)))
 		return nil
 	}
-	var result stats
-	if err := json.Unmarshal(body, &result); err != nil {
+	var p page
+	if err := json.Unmarshal(body, &p); err != nil {
 		return err
 	}
-	fmt.Print(formatStats(result))
+	fmt.Printf("Expires: %s\n", expiryDisplay(p.ExpiresAt))
 	return nil
+}
+
+// clientRequest sends a management request. A non-nil body is sent as JSON.
+func clientRequest(method, url, token string, body []byte) ([]byte, error) {
+	var reader io.Reader
+	if body != nil {
+		reader = bytes.NewReader(body)
+	}
+	req, err := http.NewRequest(method, url, reader)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := managementHTTPClient.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	responseBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("request failed (%s): %s", resp.Status, printable(strings.TrimSpace(string(responseBody))))
+	}
+	return responseBody, nil
+}
+
+// printable replaces control characters in server-supplied text, so a title or
+// error message cannot drive the terminal.
+func printable(value string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, value)
+}
+
+func displayTitle(title string) string {
+	if title == "" {
+		return "-"
+	}
+	return printable(title)
+}
+
+func printPage(p page) {
+	fmt.Printf("%-22s  %-8s  %-10s  %-20s  %s\n", p.ID, printable(p.Status), expiryDisplay(p.ExpiresAt), displayTitle(p.Title), printable(p.URL))
 }
 
 func formatStats(result stats) string {
@@ -531,78 +602,13 @@ func formatBytes(value int64) string {
 	return fmt.Sprintf("%.1f %s", float64(value)/float64(divisor), suffix)
 }
 
-func InfoCLI(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: seol info PAGE_ID")
-	}
-	return metadataCommand("info", args[0], args[1:])
-}
-
-func metadataCommand(kind, id string, args []string) error {
-	cfg := loadClientConfig()
-	flags := flag.NewFlagSet(kind, flag.ContinueOnError)
-	server := flags.String("server", cfg.Server, "server URL")
-	token := flags.String("token", cfg.Token, "token")
-	jsonOutput := flags.Bool("json", false, "JSON output")
-	if err := flags.Parse(args); err != nil {
-		return err
-	}
-	if *token == "" {
-		return errors.New("Seol token is not configured")
-	}
-	endpoint, err := checkedEndpoint(*server, "/api/v1/pages")
-	if err != nil {
-		return err
-	}
-	if id != "" {
-		safeID, idErr := pathSafeID(id)
-		if idErr != nil {
-			return idErr
-		}
-		endpoint += "/" + safeID
-	}
-	body, err := clientRequest(http.MethodGet, endpoint, *token)
-	if err != nil {
-		return err
-	}
-	if *jsonOutput {
-		fmt.Println(string(body))
-		return nil
-	}
-	if id != "" {
-		var p page
-		if err = json.Unmarshal(body, &p); err != nil {
-			return err
-		}
-		printPage(p)
-		return nil
-	}
-	var result struct {
-		Pages []page `json:"pages"`
-	}
-	if err = json.Unmarshal(body, &result); err != nil {
-		return err
-	}
-	for _, p := range result.Pages {
-		printPage(p)
-	}
-	return nil
-}
-
-func printPage(p page) {
-	title := p.Title
-	if title == "" {
-		title = "-"
-	}
-	fmt.Printf("%-22s  %-8s  %-10s  %-20s  %s\n", p.ID, p.Status, expiryDisplay(p.ExpiresAt), title, p.URL)
-}
 func expiryDisplay(value *string) string {
 	if value == nil {
 		return "never"
 	}
 	expires, err := time.Parse(time.RFC3339, *value)
 	if err != nil {
-		return *value
+		return printable(*value)
 	}
 	remaining := time.Until(expires)
 	if remaining <= 0 {
@@ -615,107 +621,4 @@ func expiryDisplay(value *string) string {
 		return fmt.Sprintf("%dh%dm", int(remaining/time.Hour), int((remaining%time.Hour)/time.Minute))
 	}
 	return fmt.Sprintf("%dm", max(1, int(remaining/time.Minute)))
-}
-
-func DeleteCLI(args []string) error {
-	if len(args) == 0 {
-		return errors.New("usage: seol delete PAGE_ID")
-	}
-	id := args[0]
-	cfg := loadClientConfig()
-	flags := flag.NewFlagSet("delete", flag.ContinueOnError)
-	server := flags.String("server", cfg.Server, "server URL")
-	token := flags.String("token", cfg.Token, "token")
-	if err := flags.Parse(args[1:]); err != nil {
-		return err
-	}
-	if *token == "" {
-		return errors.New("Seol token is not configured")
-	}
-	safeID, err := pathSafeID(id)
-	if err != nil {
-		return err
-	}
-	endpoint, err := checkedEndpoint(*server, "/api/v1/pages/"+safeID)
-	if err != nil {
-		return err
-	}
-	_, err = clientRequest(http.MethodDelete, endpoint, *token)
-	if err == nil {
-		fmt.Println("Deleted:", id)
-	}
-	return err
-}
-
-func ExpiryCLI(args []string) error {
-	if len(args) < 2 {
-		return errors.New("usage: seol expiry PAGE_ID DURATION")
-	}
-	id, duration := args[0], args[1]
-	cfg := loadClientConfig()
-	flags := flag.NewFlagSet("expiry", flag.ContinueOnError)
-	server := flags.String("server", cfg.Server, "server URL")
-	token := flags.String("token", cfg.Token, "token")
-	jsonOutput := flags.Bool("json", false, "JSON output")
-	if err := flags.Parse(args[2:]); err != nil {
-		return err
-	}
-	if *token == "" {
-		return errors.New("Seol token is not configured")
-	}
-	safeID, err := pathSafeID(id)
-	if err != nil {
-		return err
-	}
-	endpoint, err := checkedEndpoint(*server, "/api/v1/pages/"+safeID)
-	if err != nil {
-		return err
-	}
-	payload, err := json.Marshal(map[string]string{"expires_in": duration})
-	if err != nil {
-		return err
-	}
-	req, err := http.NewRequest(http.MethodPatch, endpoint, bytes.NewReader(payload))
-	if err != nil {
-		return err
-	}
-	req.Header.Set("Authorization", "Bearer "+*token)
-	req.Header.Set("Content-Type", "application/json")
-	resp, err := managementHTTPClient.Do(req)
-	if err != nil {
-		return err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("request failed (%s): %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	if *jsonOutput {
-		fmt.Println(strings.TrimSpace(string(body)))
-		return nil
-	}
-	var p page
-	if err := json.Unmarshal(body, &p); err != nil {
-		return err
-	}
-	fmt.Printf("Expires: %s\n", expiryDisplay(p.ExpiresAt))
-	return nil
-}
-
-func clientRequest(method, url, token string) ([]byte, error) {
-	req, err := http.NewRequest(method, url, nil)
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Authorization", "Bearer "+token)
-	resp, err := managementHTTPClient.Do(req)
-	if err != nil {
-		return nil, err
-	}
-	defer resp.Body.Close()
-	body, _ := io.ReadAll(resp.Body)
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, fmt.Errorf("request failed (%s): %s", resp.Status, strings.TrimSpace(string(body)))
-	}
-	return body, nil
 }

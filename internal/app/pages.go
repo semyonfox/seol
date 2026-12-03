@@ -52,9 +52,15 @@ func (s *Server) listPages(w http.ResponseWriter, r *http.Request) {
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 && value <= 200 {
 		limit = value
 	}
-	rows, err := s.db.QueryContext(r.Context(), `SELECT `+pageColumns+` FROM pages ORDER BY created_at DESC LIMIT ?`, limit)
+	// active pages by default: expired and deleted rows are kept for stats and
+	// would otherwise push live pages out of the window.
+	query := `SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`
+	if r.URL.Query().Get("status") == "all" {
+		query = `SELECT ` + pageColumns + ` FROM pages ORDER BY created_at DESC LIMIT ?`
+	}
+	rows, err := s.db.QueryContext(r.Context(), query, limit)
 	if err != nil {
-		writeError(w, 500, "INTERNAL", "Could not list pages.")
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not list pages.")
 		return
 	}
 	defer rows.Close()
@@ -62,7 +68,7 @@ func (s *Server) listPages(w http.ResponseWriter, r *http.Request) {
 	for rows.Next() {
 		p, err := s.scanPage(rows)
 		if err != nil {
-			writeError(w, 500, "INTERNAL", "Could not list pages.")
+			writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not list pages.")
 			return
 		}
 		pages = append(pages, p)
@@ -71,27 +77,46 @@ func (s *Server) listPages(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not list pages.")
 		return
 	}
-	writeJSON(w, 200, map[string]any{"pages": pages})
+	writeJSON(w, http.StatusOK, map[string]any{"pages": pages})
 }
 
 func (s *Server) getPage(w http.ResponseWriter, r *http.Request) {
 	p, err := s.getPageRecord(r.PathValue("id"))
 	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, 404, "NOT_FOUND", "Page not found.")
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Page not found.")
 		return
 	}
 	if err != nil {
-		writeError(w, 500, "INTERNAL", "Could not read page.")
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not read page.")
 		return
 	}
-	writeJSON(w, 200, p)
+	writeJSON(w, http.StatusOK, p)
+}
+
+var errPageNotActive = errors.New("page is not active")
+
+// activePage reads a page that can still be changed.
+func (s *Server) activePage(id string) (page, error) {
+	p, err := s.getPageRecord(id)
+	if err == nil && p.Status != "active" {
+		return p, errPageNotActive
+	}
+	return p, err
+}
+
+func writePageLookupError(w http.ResponseWriter, err error) {
+	if errors.Is(err, sql.ErrNoRows) || errors.Is(err, errPageNotActive) {
+		writeError(w, http.StatusNotFound, "NOT_FOUND", "Active page not found.")
+		return
+	}
+	writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not read page.")
 }
 
 func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	result, err := s.db.ExecContext(r.Context(), `UPDATE pages SET status='deleted',updated_at=? WHERE id=? AND status!='deleted'`, time.Now().UTC().Format(time.RFC3339), id)
 	if err != nil {
-		writeError(w, 500, "INTERNAL", "Could not delete page.")
+		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not delete page.")
 		return
 	}
 	count, err := result.RowsAffected()
@@ -102,7 +127,7 @@ func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 	if count == 0 {
 		var exists int
 		if s.db.QueryRowContext(r.Context(), `SELECT 1 FROM pages WHERE id=?`, id).Scan(&exists) != nil {
-			writeError(w, 404, "NOT_FOUND", "Page not found.")
+			writeError(w, http.StatusNotFound, "NOT_FOUND", "Page not found.")
 			return
 		}
 	}
@@ -112,17 +137,9 @@ func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	current, err := s.getPageRecord(id)
-	if errors.Is(err, sql.ErrNoRows) {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "Active page not found.")
-		return
-	}
+	current, err := s.activePage(id)
 	if err != nil {
-		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not read page.")
-		return
-	}
-	if current.Status != "active" {
-		writeError(w, http.StatusNotFound, "NOT_FOUND", "Active page not found.")
+		writePageLookupError(w, err)
 		return
 	}
 	var request struct {
@@ -134,17 +151,14 @@ func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, "INVALID_REQUEST", "Provide expires_in as JSON.")
 		return
 	}
-	expiresAt, ttl, err := s.expiryFromForm(request.ExpiresIn, ttlDuration(current.TTLSeconds))
+	ttl, err := s.resolveExpiry(request.ExpiresIn, ttlDuration(current.TTLSeconds))
 	if err != nil {
 		writeError(w, http.StatusBadRequest, "INVALID_EXPIRY", err.Error())
 		return
 	}
-	now := time.Now().UTC().Format(time.RFC3339)
-	var expiry any
-	if expiresAt != nil {
-		expiry = expiresAt.UTC().Format(time.RFC3339)
-	}
-	updated, err := s.scanPage(s.db.QueryRowContext(r.Context(), `UPDATE pages SET updated_at=?,expires_at=?,ttl_seconds=? WHERE id=? AND status='active' RETURNING `+pageColumns, now, expiry, ttlSeconds(ttl), id))
+	now := time.Now().UTC()
+	updated, err := s.scanPage(s.db.QueryRowContext(r.Context(), `UPDATE pages SET updated_at=?,expires_at=?,ttl_seconds=? WHERE id=? AND status='active' RETURNING `+pageColumns,
+		now.Format(time.RFC3339), expiresAt(ttl, now), ttlSeconds(ttl), id))
 	if errors.Is(err, sql.ErrNoRows) {
 		writeError(w, http.StatusConflict, "CONFLICT", "Page changed while updating expiry; retry.")
 		return
@@ -177,47 +191,44 @@ func validID(id string) bool {
 
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	setArtifactCommonHeaders(w)
+	// no artifact needs a service worker, and one could keep answering for the
+	// page after it is deleted or expires.
+	if r.Header.Get("Service-Worker") != "" {
+		http.Error(w, "Seol pages cannot register service workers.", http.StatusForbidden)
+		return
+	}
 	id := r.PathValue("id")
 	if !validID(id) {
 		writeNotFoundPage(w)
 		return
 	}
-	p, err := s.getPageRecord(id)
-	if err != nil {
+	var status string
+	var expires sql.NullString
+	var version int
+	if err := s.servedPage.QueryRowContext(r.Context(), id).Scan(&status, &expires, &version); err != nil {
 		writeNotFoundPage(w)
 		return
 	}
-	if p.Status == "deleted" {
+	if status != "active" {
 		writeGonePage(w)
 		return
 	}
-	if p.Status == "expired" || isExpired(p.ExpiresAt) {
-		if p.Status != "active" {
-			writeGonePage(w)
-			return
-		}
-		// A renewal can land after this read and before the write. Expire the
-		// row only when it still has the expiry we observed, and otherwise
-		// serve the page the publisher just extended.
+	if expires.Valid && isExpired(expires.String) {
 		if expireHookForTest != nil {
 			expireHookForTest()
 		}
-		if s.markExpired(id, p.ExpiresAt) {
-			s.reclaimPageFiles(id)
+		if s.expireIfDue(id) {
 			writeGonePage(w)
 			return
 		}
-		fresh, freshErr := s.getPageRecord(id)
-		if freshErr != nil || fresh.Status != "active" || isExpired(fresh.ExpiresAt) {
+		// a renewal landed after the read, so serve the page it extended.
+		err := s.servedPage.QueryRowContext(r.Context(), id).Scan(&status, &expires, &version)
+		if err != nil || status != "active" || (expires.Valid && isExpired(expires.String)) {
 			writeGonePage(w)
 			return
 		}
-		p = fresh
 	}
 	requestPath := r.PathValue("path")
-	if requestPath == "" {
-		requestPath = "index.html"
-	}
 	clean := filepath.Clean(filepath.FromSlash(requestPath))
 	if clean == "." {
 		clean = "index.html"
@@ -226,35 +237,60 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		writeNotFoundPage(w)
 		return
 	}
-	root := filepath.Join(s.cfg.DataDir, "pages", id, fmt.Sprintf("v%d", p.ContentVersion))
-	path := filepath.Join(root, clean)
-	info, err := os.Stat(path)
+	path := filepath.Join(s.versionPath(id, version), clean)
+	file, info, err := openRegular(path)
+	if err == errIsDirectory {
+		if requestPath != "" && !strings.HasSuffix(requestPath, "/") {
+			// relative links in the directory's index resolve against the
+			// slashed URL. Not permanent, since a replace can turn the
+			// directory into a file.
+			target := r.URL.EscapedPath() + "/"
+			if r.URL.RawQuery != "" {
+				target += "?" + r.URL.RawQuery
+			}
+			w.Header().Set("Cache-Control", "no-cache")
+			http.Redirect(w, r, target, http.StatusFound)
+			return
+		}
+		path = filepath.Join(path, "index.html")
+		file, info, err = openRegular(path)
+	}
 	if err != nil {
 		writeNotFoundPage(w)
 		return
 	}
-	if info.IsDir() {
-		path = filepath.Join(path, "index.html")
-		info, err = os.Stat(path)
-		if err != nil {
-			writeNotFoundPage(w)
-			return
-		}
-	}
-	etag := fmt.Sprintf(`"v%d-%x-%x"`, p.ContentVersion, info.Size(), info.ModTime().UnixNano())
-	w.Header().Set("ETag", etag)
+	defer file.Close()
+	w.Header().Set("ETag", fmt.Sprintf(`"v%d-%x-%x"`, version, info.Size(), info.ModTime().UnixNano()))
 	w.Header().Set("Cache-Control", "public, no-cache")
-	if r.Header.Get("If-None-Match") == etag {
-		w.WriteHeader(http.StatusNotModified)
-		return
-	}
+	// Last-Modified has one second resolution, so two versions written in the
+	// same second would compare equal. The ETag is the only validator.
+	r.Header.Del("If-Modified-Since")
 	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 	if contentType == "" {
 		contentType = "application/octet-stream"
 	}
 	w.Header().Set("Content-Type", contentType)
 	setArtifactContentPolicy(w, contentType)
-	http.ServeFile(w, r, path)
+	http.ServeContent(w, r, path, time.Time{}, file)
+}
+
+var errIsDirectory = errors.New("is a directory")
+
+func openRegular(path string) (*os.File, os.FileInfo, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return nil, nil, err
+	}
+	info, err := file.Stat()
+	if err != nil {
+		file.Close()
+		return nil, nil, err
+	}
+	if info.IsDir() {
+		file.Close()
+		return nil, nil, errIsDirectory
+	}
+	return file, info, nil
 }
 
 func setArtifactCommonHeaders(w http.ResponseWriter) {
@@ -269,23 +305,21 @@ func setArtifactCommonHeaders(w http.ResponseWriter) {
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
-// setArtifactContentPolicy puts the sandbox CSP on every artifact except PDF.
-// The sandbox directive blocks the browser's built-in PDF viewer. Every other
-// type gets it, including XML, so a document the browser will render cannot
-// run script on the server origin.
+// setArtifactContentPolicy applies the artifact CSP to every type except the
+// ones the browser opens in a built-in viewer. Browsers run script in more
+// document types than HTML and SVG (any XML with XHTML elements, for one), so
+// the policy is the default. PDF, audio and video are exempt because the
+// sandbox breaks their viewers when opened directly, and none of them can run
+// page script.
 func setArtifactContentPolicy(w http.ResponseWriter, contentType string) {
-	if pdfContentType(contentType) {
-		return
-	}
-	w.Header().Set("Content-Security-Policy", artifactCSP)
-}
-
-func pdfContentType(contentType string) bool {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
 		mediaType = contentType
 	}
-	return mediaType == "application/pdf"
+	if mediaType == "application/pdf" || strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/") {
+		return
+	}
+	w.Header().Set("Content-Security-Policy", artifactCSP)
 }
 
 const feedbackPageStyle = `
@@ -303,21 +337,6 @@ const feedbackPageStyle = `
 // expireHookForTest runs after servePage has observed an expiry and before it
 // records that expiry. Tests renew the page inside that window.
 var expireHookForTest func()
-
-// markExpired expires a page only when it still has the expiry that was read.
-// Zero rows means a newer write changed the page, so the caller must not
-// delete its files.
-func (s *Server) markExpired(id string, observed *string) bool {
-	if observed == nil {
-		return false
-	}
-	result, err := s.db.Exec(`UPDATE pages SET status='expired' WHERE id=? AND status='active' AND expires_at=?`, id, *observed)
-	if err != nil {
-		return false
-	}
-	rows, err := result.RowsAffected()
-	return err == nil && rows == 1
-}
 
 func writeNotFoundPage(w http.ResponseWriter) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
@@ -369,10 +388,35 @@ func writeGonePage(w http.ResponseWriter) {
 </html>`))
 }
 
-func isExpired(value *string) bool {
-	if value == nil {
-		return false
-	}
-	expiry, err := time.Parse(time.RFC3339, *value)
+func isExpired(value string) bool {
+	expiry, err := time.Parse(time.RFC3339, value)
 	return err == nil && !time.Now().UTC().Before(expiry)
+}
+
+// registerContentTypes pins the types Seol serves, so they do not depend on
+// the host's MIME tables. The Alpine image ships none.
+func registerContentTypes() {
+	for extension, contentType := range map[string]string{
+		".css":         "text/css; charset=utf-8",
+		".js":          "text/javascript; charset=utf-8",
+		".mjs":         "text/javascript; charset=utf-8",
+		".json":        "application/json",
+		".map":         "application/json",
+		".webmanifest": "application/manifest+json",
+		".md":          "text/markdown; charset=utf-8",
+		".txt":         "text/plain; charset=utf-8",
+		".csv":         "text/csv; charset=utf-8",
+		".woff":        "font/woff",
+		".woff2":       "font/woff2",
+		".ttf":         "font/ttf",
+		".otf":         "font/otf",
+		".ico":         "image/x-icon",
+		".mp4":         "video/mp4",
+		".webm":        "video/webm",
+		".mp3":         "audio/mpeg",
+		".wav":         "audio/wav",
+		".ogg":         "audio/ogg",
+	} {
+		_ = mime.AddExtensionType(extension, contentType)
+	}
 }

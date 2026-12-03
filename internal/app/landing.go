@@ -2,8 +2,10 @@ package app
 
 import (
 	"bytes"
+	"fmt"
 	"html/template"
 	"net/http"
+	"net/url"
 
 	"github.com/semyonfox/seol/assets"
 )
@@ -198,25 +200,45 @@ docker compose up --build -d</code></pre>
 </body>
 </html>`))
 
-func (s *Server) landingPage(w http.ResponseWriter, _ *http.Request) {
-	var page bytes.Buffer
+// renderLandingPage runs the template once at start, since its only inputs are
+// fixed configuration.
+func renderLandingPage(cfg Config) ([]byte, error) {
 	endpoint := ""
-	if s.cfg.TelemetryEnabled {
-		endpoint = s.cfg.TelemetryEndpoint
+	if cfg.TelemetryEnabled {
+		endpoint = cfg.TelemetryEndpoint
 	}
+	var page bytes.Buffer
 	if err := landingPageTemplate.Execute(&page, struct {
 		PublicBaseURL     string
 		TelemetryEnabled  bool
 		TelemetryEndpoint string
-	}{s.cfg.PublicBaseURL, s.cfg.TelemetryEnabled, endpoint}); err != nil {
-		http.Error(w, "Could not render landing page.", http.StatusInternalServerError)
-		return
+	}{cfg.PublicBaseURL, cfg.TelemetryEnabled, endpoint}); err != nil {
+		return nil, fmt.Errorf("render landing page: %w", err)
 	}
+	return page.Bytes(), nil
+}
+
+// landingCSP allows the page's own script and styles, and connections only to
+// the telemetry endpoint when it is enabled. validateTelemetryConfig has
+// already limited that endpoint to HTTPS or a same-origin path.
+func landingCSP(cfg Config) string {
+	connect := "'none'"
+	if cfg.TelemetryEnabled {
+		connect = "'self'"
+		if parsed, err := url.Parse(cfg.TelemetryEndpoint); err == nil && parsed.Scheme == "https" {
+			connect = "https://" + parsed.Host
+		}
+	}
+	return "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src " + connect + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+}
+
+func (s *Server) landingPage(w http.ResponseWriter, _ *http.Request) {
 	// The public landing page can be indexed; temporary uploads retain noindex.
 	w.Header().Del("X-Robots-Tag")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", landingCSP(s.cfg))
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = page.WriteTo(w)
+	_, _ = w.Write(s.landing)
 }
 
 func serveBrandAsset(data []byte) http.HandlerFunc {
