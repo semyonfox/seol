@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
@@ -45,7 +46,7 @@ func run() error {
 			return app.ExpiryCLI(args[1:])
 		case "serve":
 		default:
-			return fmt.Errorf("usage: seol [serve|configure|publish|history|list|stats|info|replace|expiry|delete]")
+			return errors.New("usage: seol [serve|configure|publish|history|list|stats|info|replace|expiry|delete]")
 		}
 	}
 

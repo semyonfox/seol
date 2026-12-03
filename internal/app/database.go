@@ -175,25 +175,12 @@ func (s *Server) cleanupLoop(ctx context.Context) {
 func (s *Server) cleanupExpired() {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := s.db.Exec(`UPDATE pages SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`, now); err != nil {
+		slog.Error("expire pages", "error", err)
 		return
 	}
-	// Only rows whose files are still on disk are swept. Without this the sweep
-	// would re-remove every page ever published on every tick.
-	rows, err := s.db.Query(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
+	ids, err := s.unreclaimedPageIDs()
 	if err != nil {
-		return
-	}
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			slog.Error("scan expired page", "error", err)
-			return
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Close(); err != nil {
-		slog.Error("close expired page query", "error", err)
+		slog.Error("list expired pages", "error", err)
 		return
 	}
 	for _, id := range ids {
@@ -201,6 +188,26 @@ func (s *Server) cleanupExpired() {
 	}
 	s.sweepStaging()
 	s.sweepOrphanedPages()
+}
+
+// unreclaimedPageIDs lists dead pages whose files are still on disk. Without
+// the files_removed filter the sweep would re-remove every page ever published
+// on every tick.
+func (s *Server) unreclaimedPageIDs() ([]string, error) {
+	rows, err := s.db.Query(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // reclaimPageFiles removes a page's content and records that it is gone. A
@@ -224,6 +231,8 @@ func (s *Server) expireIfDue(id string) bool {
 	now := time.Now().UTC().Format(time.RFC3339)
 	result, err := s.db.Exec(`UPDATE pages SET status='expired' WHERE id=? AND status='active' AND expires_at IS NOT NULL AND expires_at<=?`, id, now)
 	if err != nil {
+		// the cleanup loop retries, so the caller still serves the page as gone.
+		slog.Error("expire page", "page_id", redactedID, "error", redactError(err, id))
 		return false
 	}
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
@@ -245,6 +254,7 @@ func (s *Server) sweepOrphanedPages() {
 	root := filepath.Join(s.cfg.DataDir, "pages")
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		slog.Error("read pages directory", "error", err)
 		return
 	}
 	for _, entry := range entries {
@@ -276,12 +286,17 @@ func (s *Server) sweepPageDir(root, id string) {
 		}
 		return
 	}
-	if err != nil || status != "active" {
+	if err != nil {
+		slog.Error("read page for sweep", "page_id", redactedID, "error", redactError(err, id))
+		return
+	}
+	if status != "active" {
 		// expired and deleted pages are reclaimed by their own sweep.
 		return
 	}
 	versions, err := os.ReadDir(filepath.Join(root, id))
 	if err != nil {
+		slog.Error("read page versions", "page_id", redactedID, "error", redactError(err, id))
 		return
 	}
 	current := filepath.Base(s.versionPath(id, version))
@@ -314,6 +329,7 @@ func (s *Server) sweepStaging() {
 	root := filepath.Join(s.cfg.DataDir, "pages")
 	entries, err := os.ReadDir(root)
 	if err != nil {
+		slog.Error("read staging directory", "error", err)
 		return
 	}
 	cutoff := time.Now().Add(-stagingGrace)

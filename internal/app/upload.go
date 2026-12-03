@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -279,8 +280,16 @@ func copyLimited(path string, source io.Reader, limit int64) (int64, error) {
 	return copyInto(out, source, limit)
 }
 
+// copyBuffers is shared by every upload copy. The sources are multipart parts
+// and ZIP entries, never files or sockets, so os.File.ReadFrom has no fast path
+// for them and would allocate a fresh 32 KiB buffer per extracted file.
+var copyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 func copyInto(out *os.File, source io.Reader, limit int64) (int64, error) {
-	size, copyErr := io.Copy(out, io.LimitReader(source, limit+1))
+	buf := copyBuffers.Get().(*[32 << 10]byte)
+	defer copyBuffers.Put(buf)
+	// the struct hides out's ReadFrom so io.CopyBuffer uses buf.
+	size, copyErr := io.CopyBuffer(struct{ io.Writer }{out}, io.LimitReader(source, limit+1), buf[:])
 	closeErr := out.Close()
 	if copyErr != nil || closeErr != nil {
 		return size, errors.Join(copyErr, closeErr)
