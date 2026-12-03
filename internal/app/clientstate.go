@@ -185,7 +185,7 @@ func loadClientPageState() (clientPageState, error) {
 		return state, nil
 	}
 	if err := json.Unmarshal(data, &state); err != nil {
-		return state, fmt.Errorf("local page state %s is unreadable (%v); fix or remove it", path, err)
+		return state, fmt.Errorf("local page state %s is unreadable, fix or remove it: %w", path, err)
 	}
 	if state.Pages == nil {
 		state.Pages = make(map[string]string)

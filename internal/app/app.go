@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"database/sql"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -306,7 +307,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 
 func publisherID(token string) string {
 	sum := sha256.Sum256([]byte(token))
-	return fmt.Sprintf("%x", sum[:12])
+	return hex.EncodeToString(sum[:12])
 }
 
 func (s *Server) health(w http.ResponseWriter, r *http.Request) {

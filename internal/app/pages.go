@@ -239,7 +239,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 	path := filepath.Join(s.versionPath(id, version), clean)
 	file, info, err := openRegular(path)
-	if err == errIsDirectory {
+	if errors.Is(err, errIsDirectory) {
 		if requestPath != "" && !strings.HasSuffix(requestPath, "/") {
 			// relative links in the directory's index resolve against the
 			// slashed URL. Not permanent, since a replace can turn the
