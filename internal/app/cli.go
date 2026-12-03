@@ -316,7 +316,24 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 		if err != nil {
 			return err
 		}
-		header, err := zip.FileInfoHeader(info)
+		if !info.Mode().IsRegular() {
+			return fmt.Errorf("only regular files are supported: %s", item)
+		}
+		in, err := os.Open(item)
+		if err != nil {
+			return err
+		}
+		defer in.Close()
+		// the walk saw a regular file, but the path can be swapped for a symlink
+		// before it is opened, so check the open file is still that one
+		opened, err := in.Stat()
+		if err != nil {
+			return err
+		}
+		if !os.SameFile(info, opened) {
+			return fmt.Errorf("file changed while publishing: %s", item)
+		}
+		header, err := zip.FileInfoHeader(opened)
 		if err != nil {
 			return err
 		}
@@ -326,12 +343,8 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 		if err != nil {
 			return err
 		}
-		in, err := os.Open(item)
-		if err != nil {
-			return err
-		}
-		_, copyErr := io.Copy(out, in)
-		return errors.Join(copyErr, in.Close())
+		_, err = io.Copy(out, in)
+		return err
 	})
 	if err = errors.Join(err, zw.Close(), tmp.Close()); err != nil {
 		os.Remove(tmp.Name())

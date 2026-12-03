@@ -161,17 +161,21 @@ seol delete PAGE_ID
 
 Directories and ZIP archives must contain `index.html` at their root. When
 publishing a directory, files and folders whose names start with a dot, such as
-`.env` and `.git`, are left out. If the page remembered for a source has
+`.env` and `.git`, are left out, and symbolic links or other special files
+stop the publish. If the page remembered for a source has
 expired or been deleted, publishing that source again creates a new page. Use
 relative asset URLs such as `assets/chart.svg`; root-relative URLs such as
 `/assets/chart.svg` refer to the Seol host root and will not work beneath a
 page URL.
 
-Every `.html` and `.htm` file is parsed before activation. Inline classic
+Every HTML file is parsed before activation, and XHTML, SVG and other XML
+documents go through an XML parser with the same rules. Inline classic
 scripts, event handlers, buttons, selectors, checkboxes, radio buttons, ranges,
 and color controls are allowed. Uploads containing external or module scripts,
 forms, text areas, text/file inputs, `javascript:` URLs, frames, active embeds,
-`<base>`, or meta refresh are rejected with an `ACTIVE_HTML` error. The CSP
+`<base>`, meta refresh, an internal DTD subset, or an `xml-stylesheet` instruction are
+rejected with an `ACTIVE_HTML` error, as is XML that is malformed or not
+UTF-8. The CSP
 remains the enforcement boundary in the browser; parser validation gives
 publishers an immediate, useful failure instead of a partly working artifact.
 
@@ -224,8 +228,9 @@ XHR, external scripts, forms, framing, workers, popups, and programmatic
 clipboard access. Normal text selection and the browser's copy command still
 work. CSP cannot stop a script from navigating its own tab, and browsers do
 not apply it to WebRTC, so a page can still carry what it shows to another
-site. The policy applies to every served file except PDFs, and service worker
-registration is refused. Request logs redact page identifiers, since
+site. The policy applies to every served file except PDF, audio and video,
+which open in the browser's built-in viewers, and service worker registration
+is refused. Request logs redact page identifiers, since
 the identifier is what grants access to a page. A separate content domain remains useful
 defence in depth but is not required for this contained-interaction model.
 Never place authentication cookies on the content hostname. Seol itself uses
@@ -275,22 +280,24 @@ needs one `checked` default so the JSON is always complete.
 `examples/choices/index.html` is a complete working page with three questions.
 Publish it with `seol publish examples/choices/index.html`.
 
-### Live instance
+## Live instance
 
 The personal instance is available at
-[seol.semyon.ie](https://seol.semyon.ie). It uses Cloudflare Tunnel,
+[seol.semyon.ie](https://seol.semyon.ie). It sits behind Cloudflare Tunnel,
 keeps page data in the `seol-data` Docker volume, and requires its configured
 token for publishing and management. The CLI talks to this instance unless you
-configure another, so a self-hosted deployment needs one setup step:
+configure another server, so it still needs the token once:
 
 ```bash
-seol configure --server https://seol.semyon.ie --token TOKEN
+seol configure --token TOKEN
 seol stats
 ```
 
+A self-hosted deployment passes its own URL instead, as in the quick start.
+
 Do not commit the API token or tunnel token.
 See [OPERATIONS.md](OPERATIONS.md) for the deployment handoff, health checks,
-upgrade procedure, and rollback notes.
+deployment, and rollback notes.
 
 The public instance accepts at most five uploads per minute from each source IP.
 That limit is enforced by Seol even when an equivalent Cloudflare rule is

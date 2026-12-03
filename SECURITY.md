@@ -23,10 +23,10 @@ substitute for authentication.
   sandbox gives each page an opaque origin, so a same-origin policy would block
   the page's own stylesheets and images. Artifacts are readable by anyone
   holding the unguessable URL, so this grants no additional access.
-- The policy is sent on every artifact response except `application/pdf`,
-  whose built-in browser viewer the sandbox directive would otherwise block.
-  Browsers run script in XML documents too, so the policy is not limited to
-  HTML and SVG.
+- The policy is sent on every artifact response except PDF, audio and video,
+  whose built-in browser viewers the sandbox directive would otherwise block
+  and which run no page script. Browsers run script in XML documents too, so
+  the policy is not limited to HTML and SVG.
 - Requests for a service worker script under `/p/` are refused, so a page
   cannot keep answering for its URL after it is deleted or expires.
 - Request logs redact page identifiers. A page ID is the capability that grants
@@ -41,9 +41,11 @@ substitute for authentication.
 
 ZIP uploads reject absolute paths, traversal paths, backslashes, symbolic
 links, special files, excessive file counts, and excessive extracted sizes.
-All HTML files are parsed before activation. Page-local event handlers and
-classic inline scripts are allowed; external/module scripts, forms, free-text
-and file inputs, embedding, and redirecting markup are rejected. CSP is still
+All HTML files are parsed before activation, and XHTML, SVG and other XML
+documents go through an XML parser with the same rules. Page-local event
+handlers and classic inline scripts are allowed. External and module scripts,
+forms, free-text and file inputs, embedding, redirecting markup, internal DTD
+subsets and XML stylesheets are rejected. CSP is still
 the browser enforcement boundary rather than the parser alone.
 
 These controls contain what an artifact can do in a visitor's browser; they
