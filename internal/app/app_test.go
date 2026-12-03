@@ -7,6 +7,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"io"
+	"log/slog"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -526,6 +527,11 @@ func TestRejectsActiveHTML(t *testing.T) {
 		"form":            `<form action="/submit"><input name="secret"></form>`,
 		"meta refresh":    `<meta http-equiv="refresh" content="0;url=https://example.com">`,
 		"iframe":          `<iframe src="https://example.com"></iframe>`,
+		// the policy relies on the tokenizer to lowercase names and unescape
+		// values, so a check against raw markup would miss these.
+		"uppercase iframe":       `<IFRAME SRC="https://example.com"></IFRAME>`,
+		"uppercase meta refresh": `<META HTTP-EQUIV="Refresh" CONTENT="0">`,
+		"escaped javascript":     `<a HREF="&#106;ava&#x53;cript:alert(1)">click</a>`,
 	}
 	for name, document := range tests {
 		t.Run(name, func(t *testing.T) {
@@ -880,5 +886,148 @@ func TestPDFUsesBrowserViewerAndMissingAssetExplainsFailure(t *testing.T) {
 	}
 	if !bytes.Contains(body, []byte("This page or file could not be found")) {
 		t.Fatalf("missing asset response=%q", body)
+	}
+}
+
+func newBenchServer(b *testing.B) *Server {
+	b.Helper()
+	s, err := New(Config{DataDir: b.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token", UploadsPerMinute: 1 << 30})
+	if err != nil {
+		b.Fatal(err)
+	}
+	b.Cleanup(func() { _ = s.Close() })
+	// the request log would interleave with benchmark output and time stderr.
+	logger := slog.Default()
+	slog.SetDefault(slog.New(slog.DiscardHandler))
+	b.Cleanup(func() { slog.SetDefault(logger) })
+	return s
+}
+
+func benchUpload(b *testing.B, s *Server, body []byte, contentType string) *httptest.ResponseRecorder {
+	b.Helper()
+	req := httptest.NewRequestWithContext(context.Background(), http.MethodPost, "/api/v1/pages", bytes.NewReader(body))
+	req.Header.Set("Content-Type", contentType)
+	req.Header.Set("Authorization", "Bearer test-token")
+	recorder := httptest.NewRecorder()
+	s.httpServer.Handler.ServeHTTP(recorder, req)
+	return recorder
+}
+
+func benchMultipart(b *testing.B, name string, data []byte) ([]byte, string) {
+	b.Helper()
+	var body bytes.Buffer
+	writer := multipart.NewWriter(&body)
+	part, err := writer.CreateFormFile("file", name)
+	if err != nil {
+		b.Fatal(err)
+	}
+	_, _ = part.Write(data)
+	if err := writer.Close(); err != nil {
+		b.Fatal(err)
+	}
+	return body.Bytes(), writer.FormDataContentType()
+}
+
+// benchSite is a typical report: an index, a stylesheet, a script and some
+// images, with enough markup for the HTML policy check to do real work.
+func benchSite(b *testing.B) []byte {
+	b.Helper()
+	var buf bytes.Buffer
+	writer := zip.NewWriter(&buf)
+	add := func(name string, data []byte) {
+		part, err := writer.Create(name)
+		if err != nil {
+			b.Fatal(err)
+		}
+		_, _ = part.Write(data)
+	}
+	row := `<tr><td class="name"><a href="details.html#row">Item</a></td><td data-value="42">42</td><td><span title="note">ok</span></td></tr>` + "\n"
+	add("index.html", []byte(`<!doctype html><html><head><title>Bench report</title><link rel="stylesheet" href="app.css"></head><body><table>`+strings.Repeat(row, 4000)+`</table><script>document.title</script></body></html>`))
+	add("app.css", bytes.Repeat([]byte("body { margin: 0 }\n"), 2000))
+	for i := range 20 {
+		add(filepath.Join("img", strings.Repeat("a", i+1)+".png"), bytes.Repeat([]byte{byte(i)}, 64<<10))
+	}
+	if err := writer.Close(); err != nil {
+		b.Fatal(err)
+	}
+	return buf.Bytes()
+}
+
+func BenchmarkUploadZIP(b *testing.B) {
+	s := newBenchServer(b)
+	body, contentType := benchMultipart(b, "site.zip", benchSite(b))
+	b.SetBytes(int64(len(body)))
+	b.ReportAllocs()
+	for b.Loop() {
+		if recorder := benchUpload(b, s, body, contentType); recorder.Code != http.StatusCreated {
+			b.Fatalf("upload = %d %s", recorder.Code, recorder.Body)
+		}
+	}
+}
+
+// discardWriter keeps the response body out of the serving benchmarks, which
+// would otherwise mostly measure httptest.ResponseRecorder growing its buffer.
+type discardWriter struct {
+	header http.Header
+	status int
+}
+
+func (w *discardWriter) Header() http.Header { return w.header }
+
+func (w *discardWriter) Write(data []byte) (int, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return len(data), nil
+}
+
+func (w *discardWriter) WriteHeader(status int) { w.status = status }
+
+// ReadFrom stands in for the connection's sendfile path, which copies a file
+// without a user-space buffer.
+func (w *discardWriter) ReadFrom(src io.Reader) (int64, error) {
+	if w.status == 0 {
+		w.status = http.StatusOK
+	}
+	return io.Copy(io.Discard, src)
+}
+
+func BenchmarkServePage(b *testing.B) {
+	s := newBenchServer(b)
+	body, contentType := benchMultipart(b, "site.zip", benchSite(b))
+	recorder := benchUpload(b, s, body, contentType)
+	var p page
+	if err := json.NewDecoder(recorder.Body).Decode(&p); err != nil {
+		b.Fatal(err)
+	}
+	for _, bench := range []struct{ name, path, etag string }{
+		{"index", "/p/" + p.ID + "/", ""},
+		{"asset", "/p/" + p.ID + "/img/aaaa.png", ""},
+	} {
+		b.Run(bench.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				w := &discardWriter{header: make(http.Header)}
+				s.httpServer.Handler.ServeHTTP(w, httptest.NewRequestWithContext(context.Background(), http.MethodGet, bench.path, nil))
+				if w.status != http.StatusOK {
+					b.Fatalf("status = %d", w.status)
+				}
+			}
+		})
+		b.Run(bench.name+"-not-modified", func(b *testing.B) {
+			first := httptest.NewRecorder()
+			s.httpServer.Handler.ServeHTTP(first, httptest.NewRequestWithContext(context.Background(), http.MethodGet, bench.path, nil))
+			etag := first.Header().Get("ETag")
+			b.ReportAllocs()
+			for b.Loop() {
+				w := &discardWriter{header: make(http.Header)}
+				req := httptest.NewRequestWithContext(context.Background(), http.MethodGet, bench.path, nil)
+				req.Header.Set("If-None-Match", etag)
+				s.httpServer.Handler.ServeHTTP(w, req)
+				if w.status != http.StatusNotModified {
+					b.Fatalf("status = %d", w.status)
+				}
+			}
+		})
 	}
 }

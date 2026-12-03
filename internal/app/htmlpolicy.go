@@ -80,8 +80,10 @@ func passiveHTMLViolation(path string) (string, error) {
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
 		}
-		token := tokenizer.Token()
-		tag := strings.ToLower(token.Data)
+		// TagName and TagAttr give the same lowercased names and unescaped
+		// values as Token, without copying every tag into strings.
+		rawTag, moreAttr := tokenizer.TagName()
+		tag := string(rawTag)
 		if activeHTMLTags[tag] {
 			return "<" + tag + ">", nil
 		}
@@ -89,9 +91,16 @@ func passiveHTMLViolation(path string) (string, error) {
 		inputType := ""
 		scriptType := ""
 		externalScript := false
-		for _, attribute := range token.Attr {
-			name := strings.ToLower(attribute.Key)
-			value := strings.TrimSpace(strings.ToLower(attribute.Val))
+		for moreAttr {
+			var key, raw []byte
+			key, raw, moreAttr = tokenizer.TagAttr()
+			name := string(key)
+			// only these attributes have their value inspected.
+			value := ""
+			switch name {
+			case "type", "href", "src", "xlink:href", "action", "formaction", "http-equiv":
+				value = strings.TrimSpace(strings.ToLower(string(raw)))
+			}
 			if tag == "input" && name == "type" {
 				inputType = value
 			}
