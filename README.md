@@ -174,7 +174,8 @@ scripts, event handlers, buttons, selectors, checkboxes, radio buttons, ranges,
 and color controls are allowed. Uploads containing external or module scripts,
 forms, text areas, text/file inputs, `javascript:` URLs, frames, active embeds,
 `<base>`, meta refresh, an internal DTD subset, or an `xml-stylesheet` instruction are
-rejected with an `ACTIVE_HTML` error. The CSP
+rejected with an `ACTIVE_HTML` error, as is XML that is malformed or not
+UTF-8. The CSP
 remains the enforcement boundary in the browser; parser validation gives
 publishers an immediate, useful failure instead of a partly working artifact.
 
@@ -296,7 +297,7 @@ A self-hosted deployment passes its own URL instead, as in the quick start.
 
 Do not commit the API token or tunnel token.
 See [OPERATIONS.md](OPERATIONS.md) for the deployment handoff, health checks,
-upgrade procedure, and rollback notes.
+deployment, and rollback notes.
 
 The public instance accepts at most five uploads per minute from each source IP.
 That limit is enforced by Seol even when an equivalent Cloudflare rule is

@@ -60,8 +60,8 @@ docker compose --profile tunnel up --build -d
 
 Every deployed commit keeps its `seol:<short commit>` image. To roll back,
 revert the change on `main` and let Jenkins deploy again. In an emergency,
-start an earlier image by hand with the same environment, `-p
-127.0.0.1:8788:8080`, `-v seol-data:/data`, and `docker network connect
+start an earlier image by hand with the same environment,
+`--restart unless-stopped`, `-p 127.0.0.1:8788:8080`, `-v seol-data:/data`, and `docker network connect
 edge-seol seol`, then confirm `/health` locally and publicly. Do not delete
 `seol-data`. Every release shares it.
 
