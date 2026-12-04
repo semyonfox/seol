@@ -15,9 +15,7 @@ import (
 
 type clientConfig struct{ Server, Token string }
 
-// defaultServer is the instance a client talks to when nothing else is
-// configured. Forks and self-hosters can point their own builds elsewhere with
-// -ldflags "-X github.com/semyonfox/seol/internal/app.defaultServer=https://host".
+// self-hosted builds can override this with the linker -X flag
 var defaultServer = "https://seol.semyon.ie"
 
 func loadClientConfig() clientConfig {
@@ -25,17 +23,13 @@ func loadClientConfig() clientConfig {
 	if server == "" {
 		server = readClientConfigFile().Server
 	}
-	// An explicitly configured server always wins; the default only applies
-	// when the environment and the config file are both silent.
 	if server == "" {
 		server = defaultServer
 	}
 	return clientConfig{Server: server, Token: clientTokenFor(server)}
 }
 
-// clientTokenFor picks the token to send to server. SEOL_TOKEN is the user's
-// explicit choice for this run. A stored token is only sent to the server it
-// was stored with, so pointing a command at another host cannot leak it.
+// ADR-0003 explains how the client scopes stored credentials.
 func clientTokenFor(server string) string {
 	if token := os.Getenv("SEOL_TOKEN"); token != "" {
 		return token
@@ -47,8 +41,6 @@ func clientTokenFor(server string) string {
 	return ""
 }
 
-// serverOrDefault is the server a stored token was used with. A config that
-// names no server used the default one.
 func (c clientConfig) serverOrDefault() string {
 	if c.Server == "" {
 		return defaultServer
@@ -110,11 +102,9 @@ func clientConfigDir() (string, error) {
 	return filepath.Join(dir, "seol"), nil
 }
 
-// writePrivateFile replaces path with an owner-only file in one rename, so a
-// crash or a concurrent reader never sees it half written.
+// rename lets concurrent readers see a complete old or new private file
 func writePrivateFile(path string, content []byte) error {
-	// replace the target of a symlinked file, such as a stow-managed config,
-	// rather than the link itself.
+	// keep symlinks used by configuration managers such as Stow
 	if target, err := filepath.EvalSymlinks(path); err == nil {
 		path = target
 	}
@@ -144,8 +134,7 @@ type clientPageState struct {
 	History map[string]clientPageEntry `json:"history"`
 }
 
-// clientPageEntry is local convenience metadata. It deliberately never stores
-// uploaded content, so Seol remains a temporary handoff service.
+// ADR-0003 records what the client stores locally.
 type clientPageEntry struct {
 	ID          string  `json:"id"`
 	URL         string  `json:"url"`
@@ -164,9 +153,7 @@ func clientPageStatePath() (string, error) {
 	return filepath.Join(dir, "pages.json"), nil
 }
 
-// loadClientPageState reads the source-to-page map. A missing file is an empty
-// state, but an unreadable one is an error: treating it as empty would make
-// the next publish create duplicate pages and forget the old ones.
+// treating unreadable state as empty would orphan the old links
 func loadClientPageState() (clientPageState, error) {
 	state := clientPageState{Pages: make(map[string]string), History: make(map[string]clientPageEntry)}
 	path, err := clientPageStatePath()
@@ -196,8 +183,7 @@ func loadClientPageState() (clientPageState, error) {
 	return state, nil
 }
 
-// updateClientPageState reloads the state just before writing, so another
-// seol process that saved in the meantime keeps its entries.
+// reload under the lock so concurrent publishers keep each other's entries
 func updateClientPageState(change func(*clientPageState)) error {
 	path, err := clientPageStatePath()
 	if err != nil {
@@ -220,8 +206,6 @@ func updateClientPageState(change func(*clientPageState)) error {
 	return writePrivateFile(path, append(data, '\n'))
 }
 
-// lockFile serialises seol processes that save state at the same time. A lock
-// older than staleLock was left by a process that died holding it.
 func lockFile(path string) (func(), error) {
 	const staleLock = 30 * time.Second
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {

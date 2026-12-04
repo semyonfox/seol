@@ -52,8 +52,7 @@ func (s *Server) listPages(w http.ResponseWriter, r *http.Request) {
 	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 && value <= 200 {
 		limit = value
 	}
-	// active pages by default: expired and deleted rows are kept for stats and
-	// would otherwise push live pages out of the window.
+	// dead rows are retained for stats and would push live ones out of the list
 	query := `SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`
 	if r.URL.Query().Get("status") == "all" {
 		query = `SELECT ` + pageColumns + ` FROM pages ORDER BY created_at DESC LIMIT ?`
@@ -95,7 +94,6 @@ func (s *Server) getPage(w http.ResponseWriter, r *http.Request) {
 
 var errPageNotActive = errors.New("page is not active")
 
-// activePage reads a page that can still be changed.
 func (s *Server) activePage(id string) (page, error) {
 	p, err := s.getPageRecord(id)
 	if err == nil && p.Status != "active" {
@@ -191,8 +189,7 @@ func validID(id string) bool {
 
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	setArtifactCommonHeaders(w)
-	// no artifact needs a service worker, and one could keep answering for the
-	// page after it is deleted or expires.
+	// a service worker could keep answering after a page is removed
 	if r.Header.Get("Service-Worker") != "" {
 		http.Error(w, "Seol pages cannot register service workers.", http.StatusForbidden)
 		return
@@ -221,7 +218,6 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 			writeGonePage(w)
 			return
 		}
-		// a renewal landed after the read, so serve the page it extended.
 		err := s.servedPage.QueryRowContext(r.Context(), id).Scan(&status, &expires, &version)
 		if err != nil || status != "active" || (expires.Valid && isExpired(expires.String)) {
 			writeGonePage(w)
@@ -241,9 +237,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	file, info, err := openRegular(path)
 	if errors.Is(err, errIsDirectory) {
 		if requestPath != "" && !strings.HasSuffix(requestPath, "/") {
-			// relative links in the directory's index resolve against the
-			// slashed URL. Not permanent, since a replace can turn the
-			// directory into a file.
+			// relative assets need a trailing slash, but a replacement can turn this into a file
 			target := r.URL.EscapedPath() + "/"
 			if r.URL.RawQuery != "" {
 				target += "?" + r.URL.RawQuery
@@ -262,8 +256,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	defer file.Close()
 	w.Header().Set("ETag", fmt.Sprintf(`"v%d-%x-%x"`, version, info.Size(), info.ModTime().UnixNano()))
 	w.Header().Set("Cache-Control", "public, no-cache")
-	// Last-Modified has one second resolution, so two versions written in the
-	// same second would compare equal. The ETag is the only validator.
+	// Last-Modified can miss two versions written in the same second
 	r.Header.Del("If-Modified-Since")
 	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
 	if contentType == "" {
@@ -295,22 +288,13 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 
 func setArtifactCommonHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-	// The artifact CSP sets a sandbox directive, which gives the page an opaque
-	// origin. A same-origin resource policy would then reject the page's own
-	// stylesheets, images, and fonts as cross-origin. Artifacts are public to
-	// anyone holding the unguessable URL, so a cross-origin policy grants no
-	// additional access.
+	// ADR-0002 explains resource sharing for opaque origins.
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	w.Header().Set("Permissions-Policy", "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
-// setArtifactContentPolicy applies the artifact CSP to every type except the
-// ones the browser opens in a built-in viewer. Browsers run script in more
-// document types than HTML and SVG (any XML with XHTML elements, for one), so
-// the policy is the default. PDF, audio and video are exempt because the
-// sandbox breaks their viewers when opened directly, and none of them can run
-// page script.
+// ADR-0002 explains the built-in viewer exceptions.
 func setArtifactContentPolicy(w http.ResponseWriter, contentType string) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
@@ -334,8 +318,7 @@ const feedbackPageStyle = `
     a:focus-visible { outline:3px solid #b84c20; outline-offset:4px; }
 `
 
-// expireHookForTest runs after servePage has observed an expiry and before it
-// records that expiry. Tests renew the page inside that window.
+// tests renew the page between the expiry read and update
 var expireHookForTest func()
 
 func writeNotFoundPage(w http.ResponseWriter) {
@@ -393,8 +376,7 @@ func isExpired(value string) bool {
 	return err == nil && !time.Now().UTC().Before(expiry)
 }
 
-// registerContentTypes pins the types Seol serves, so they do not depend on
-// the host's MIME tables. The Alpine image ships none.
+// the Alpine image ships without host MIME tables
 func registerContentTypes() {
 	for extension, contentType := range map[string]string{
 		".css":         "text/css; charset=utf-8",

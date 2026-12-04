@@ -1,0 +1,231 @@
+package app
+
+import (
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+func TestArtifactSubresourcesAreNotBlockedByResourcePolicy(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	archive := zipBytes(t, map[string]string{
+		"index.html": `<link rel="stylesheet" href="site.css">`,
+		"site.css":   "body{color:red}",
+	})
+	p := uploadTestFile(t, web.URL, "site.zip", archive, "")
+
+	for _, path := range []string{"", "site.css"} {
+		resp, err := http.Get(web.URL + "/p/" + p.ID + "/" + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Cross-Origin-Resource-Policy"); got != "cross-origin" {
+			t.Fatalf("%q resource policy = %q, want cross-origin", path, got)
+		}
+	}
+}
+
+func TestExpiredAndMissingArtifactsKeepTheirPolicy(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>hi</h1>"), "")
+	if _, err := s.db.Exec(`UPDATE pages SET status='deleted' WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	for _, target := range []string{"/p/" + p.ID + "/", "/p/" + strings.Repeat("z", 22) + "/"} {
+		resp, err := http.Get(web.URL + target)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		if got := resp.Header.Get("Content-Security-Policy"); got != artifactCSP {
+			t.Fatalf("%s policy = %q", target, got)
+		}
+	}
+}
+
+func TestAcceptsPassiveChoiceInputs(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	choice := []byte(`<input type="radio" name="a" id="x" checked><input type="checkbox" id="y"><label for="x">A</label>`)
+	resp := rawUpload(t, web.URL, "choice.html", choice, "")
+	payload, _ := readBody(resp)
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("status = %d body = %s", resp.StatusCode, payload)
+	}
+}
+
+func TestRejectsSubmittableAndScriptableInputs(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token", UploadsPerMinute: 50})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	for name, markup := range map[string]string{
+		"text input":      `<input type="text" name="q">`,
+		"untyped input":   `<input name="q">`,
+		"submit input":    `<input type="submit" value="Go">`,
+		"image input":     `<input type="image" src="x.png" formaction="https://evil.test">`,
+		"form":            `<form action="https://evil.test"><input type="radio" id="a"></form>`,
+		"external script": `<script src="https://evil.test/x.js"></script>`,
+		"textarea":        `<textarea></textarea>`,
+	} {
+		resp := rawUpload(t, web.URL, "page.html", []byte(markup), "")
+		payload, _ := readBody(resp)
+		resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest {
+			t.Fatalf("%s: status = %d body = %s", name, resp.StatusCode, payload)
+		}
+	}
+}
+
+func TestChoiceExamplePublishesAndServes(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	markup, err := os.ReadFile(filepath.Join("..", "..", "examples", "choices", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p := uploadTestFile(t, web.URL, "choices.html", markup, "")
+
+	resp, err := http.Get(web.URL + "/p/" + p.ID + "/")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	body, _ := readBody(resp)
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", resp.StatusCode)
+	}
+	if !strings.Contains(body, `type="radio"`) {
+		t.Fatal("served page lost its choice inputs")
+	}
+	csp := resp.Header.Get("Content-Security-Policy")
+	for _, required := range []string{"sandbox", "form-action 'none'", "frame-ancestors 'none'"} {
+		if !strings.Contains(csp, required) {
+			t.Fatalf("CSP %q is missing %q", csp, required)
+		}
+	}
+}
+
+func TestRepeatedInputTypeUsesTheRenderedValue(t *testing.T) {
+	// browsers use the first type attribute when an input declares it twice
+	for markup, wantViolation := range map[string]bool{
+		`<input type="radio" id="a">`:             false,
+		`<input type="text" type="radio" id="a">`: true,
+		`<input type="radio" type="text" id="a">`: false,
+		`<input TYPE="RADIO" id="a">`:             false,
+		`<input type=" checkbox " id="a">`:        false,
+	} {
+		dir := t.TempDir()
+		path := filepath.Join(dir, "index.html")
+		if err := os.WriteFile(path, []byte(markup), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		reason, err := passiveHTMLViolation(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if (reason != "") != wantViolation {
+			t.Fatalf("%s: violation = %q, want violation = %t", markup, reason, wantViolation)
+		}
+	}
+}
+
+func TestRejectsActiveMarkupOutsideHTML(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token", UploadsPerMinute: 40})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+
+	cases := map[string]map[string]string{
+		"xhtml iframe": {
+			"index.html": `<h1>ok</h1>`,
+			"page.xhtml": `<html xmlns="http://www.w3.org/1999/xhtml"><iframe src="https://example.com"></iframe></html>`,
+		},
+		"svg external script": {
+			"index.html":  `<h1>ok</h1>`,
+			"diagram.svg": `<svg xmlns="http://www.w3.org/2000/svg"><script src="https://example.com/x.js"></script></svg>`,
+		},
+		"xml form": {
+			"index.html": `<h1>ok</h1>`,
+			"note.xml":   `<html xmlns="http://www.w3.org/1999/xhtml"><form action="https://evil.test"><input type="password"/></form></html>`,
+		},
+		"prefixed form": {
+			"index.html":  `<h1>ok</h1>`,
+			"diagram.svg": `<svg xmlns="http://www.w3.org/2000/svg" xmlns:h="http://www.w3.org/1999/xhtml"><h:form><h:input type="password"/></h:form></svg>`,
+		},
+		"xml raw text": {
+			"index.html": `<h1>ok</h1>`,
+			"page.xhtml": `<html xmlns="http://www.w3.org/1999/xhtml"><plaintext><form><input type="password"/></form></plaintext></html>`,
+		},
+		"doctype entity": {
+			"index.html": `<h1>ok</h1>`,
+			"page.xhtml": `<!DOCTYPE html [<!ENTITY f "<input type='password'/>">]><html xmlns="http://www.w3.org/1999/xhtml">&f;</html>`,
+		},
+	}
+	for name, files := range cases {
+		t.Run(name, func(t *testing.T) {
+			resp := rawUpload(t, web.URL, "site.zip", zipBytes(t, files), "")
+			defer resp.Body.Close()
+			if resp.StatusCode != http.StatusBadRequest {
+				body, _ := io.ReadAll(resp.Body)
+				t.Fatalf("status = %d body = %s", resp.StatusCode, body)
+			}
+		})
+	}
+
+	plain := zipBytes(t, map[string]string{
+		"index.html":  `<h1>ok</h1>`,
+		"diagram.svg": `<svg xmlns="http://www.w3.org/2000/svg"><script type="text/ecmascript">/* local */</script></svg>`,
+		"note.xml":    `<html xmlns="http://www.w3.org/1999/xhtml"><script>bad()</script></html>`,
+	})
+	created := uploadTestFile(t, web.URL, "site.zip", plain, "")
+	resp, err := http.Get(web.URL + "/p/" + created.ID + "/note.xml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("xml status = %d", resp.StatusCode)
+	}
+	if resp.Header.Get("Content-Security-Policy") == "" {
+		t.Fatal("xml response missing content security policy")
+	}
+}

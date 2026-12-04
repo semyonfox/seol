@@ -19,6 +19,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
+      - run: go run ./scripts/commentlint
       - run: .githooks/pre-commit --all
       - run: go vet ./...
       - run: go test -race ./...

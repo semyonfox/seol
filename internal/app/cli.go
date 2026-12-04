@@ -24,7 +24,6 @@ var managementHTTPClient = &http.Client{Timeout: 30 * time.Second}
 // the server's upload read timeout.
 var uploadHTTPClient = &http.Client{Timeout: uploadReadTimeout}
 
-// commandFlags are the options every server command shares.
 type commandFlags struct {
 	*flag.FlagSet
 	server, token *string
@@ -41,8 +40,6 @@ func newCommandFlags(name string) commandFlags {
 	}
 }
 
-// endpoint resolves the token for the chosen server, checks there is one, and
-// joins path onto the server.
 func (f commandFlags) endpoint(path string) (string, error) {
 	server, err := resolveServer(*f.server)
 	if err != nil {
@@ -70,8 +67,7 @@ func ConfigureCLI(args []string) error {
 		return errors.New("usage: seol configure [--server URL] [--token TOKEN]")
 	}
 	next := clientConfig{Server: resolved, Token: *token}
-	// a stored token belongs to the server it was stored for. Carrying it to a
-	// new server would hand it to whoever runs that host.
+	// ADR-0003 explains why stored tokens stay with their configured server.
 	if next.Token == "" && stored.Token != "" {
 		if sameServer(stored.serverOrDefault(), resolved) {
 			next.Token = stored.Token
@@ -95,8 +91,7 @@ func resolveServer(server string) (string, error) {
 	return server, nil
 }
 
-// pathSafeID guards page identifiers before they are interpolated into a URL
-// path, so a stray argument cannot redirect the request to another endpoint.
+// reject arguments that could change the management route
 func pathSafeID(id string) (string, error) {
 	if !validID(id) {
 		return "", fmt.Errorf("invalid page ID: %q", id)
@@ -165,8 +160,7 @@ func uploadCommand(method, id string, args []string) error {
 		return err
 	}
 	if remembered && status == http.StatusNotFound {
-		// the remembered page expired or was deleted. Publishing means "give
-		// me a working link for this source", so start a new page.
+		// publishing a source should give it a working link again
 		fmt.Fprintln(os.Stderr, "The page remembered for this source has expired or was deleted, so a new page was created.")
 		method = http.MethodPost
 		if status, responseBody, err = sendUpload(method, pagesEndpoint, *flags.token, body, contentType); err != nil {
@@ -271,9 +265,7 @@ func sendUpload(method, endpoint, token string, body []byte, contentType string)
 	return resp.StatusCode, responseBody, err
 }
 
-// uploadPath returns a file to upload for path, zipping a directory into a
-// temporary archive. Hidden entries are left out, since a project directory
-// often holds .env files and .git credentials that must not become public.
+// skip hidden paths to keep local config and Git metadata out of the upload
 func uploadPath(path string) (upload string, skipped int, cleanup func(), err error) {
 	cleanup = func() {}
 	info, err := os.Stat(path)
@@ -324,8 +316,7 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 			return err
 		}
 		defer in.Close()
-		// the walk saw a regular file, but the path can be swapped for a symlink
-		// before it is opened, so check the open file is still that one
+		// the path can change between the directory walk and open
 		opened, err := in.Stat()
 		if err != nil {
 			return err
@@ -423,7 +414,6 @@ func StatsCLI(args []string) error {
 	return nil
 }
 
-// get fetches path and prints the raw body when --json was given.
 func (f commandFlags) get(path string) ([]byte, error) {
 	endpoint, err := f.endpoint(path)
 	if err != nil {
@@ -487,7 +477,6 @@ func DeleteCLI(args []string) error {
 	if _, err := clientRequest(http.MethodDelete, endpoint, *flags.token, nil); err != nil {
 		return err
 	}
-	// forget the page so the next publish of its source creates a new one.
 	err = updateClientPageState(func(state *clientPageState) {
 		for key, id := range state.Pages {
 			if id == safeID {
@@ -539,7 +528,6 @@ func ExpiryCLI(args []string) error {
 	return nil
 }
 
-// clientRequest sends a management request. A non-nil body is sent as JSON.
 func clientRequest(method, url, token string, body []byte) ([]byte, error) {
 	var reader io.Reader
 	if body != nil {
@@ -568,8 +556,7 @@ func clientRequest(method, url, token string, body []byte) ([]byte, error) {
 	return responseBody, nil
 }
 
-// printable replaces control characters in server-supplied text, so a title or
-// error message cannot drive the terminal.
+// control characters in a server response can be interpreted by the terminal
 func printable(value string) string {
 	return strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

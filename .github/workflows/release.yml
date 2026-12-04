@@ -110,9 +110,8 @@ jobs:
         with:
           files: dist/*
 
-  # the npm launcher downloads this tag's release assets, so it only goes out once they exist.
-  # npm accepts it through trusted publishing (github oidc), no npm token is stored. the
-  # package's trusted publisher on npmjs.com must name this repo and release.yml
+  # the launcher needs the release assets before npm publishes the package
+  # npm trusted publishing must point at this repo and workflow
   npm:
     needs: publish
     runs-on: ubuntu-latest

@@ -200,8 +200,7 @@ docker compose up --build -d</code></pre>
 </body>
 </html>`))
 
-// renderLandingPage runs the template once at start, since its only inputs are
-// fixed configuration.
+// only startup configuration affects this template
 func renderLandingPage(cfg Config) ([]byte, error) {
 	endpoint := ""
 	if cfg.TelemetryEnabled {
@@ -218,9 +217,6 @@ func renderLandingPage(cfg Config) ([]byte, error) {
 	return page.Bytes(), nil
 }
 
-// landingCSP allows the page's own script and styles, and connections only to
-// the telemetry endpoint when it is enabled. validateTelemetryConfig has
-// already limited that endpoint to HTTPS or a same-origin path.
 func landingCSP(cfg Config) string {
 	connect := "'none'"
 	if cfg.TelemetryEnabled {
@@ -233,7 +229,7 @@ func landingCSP(cfg Config) string {
 }
 
 func (s *Server) landingPage(w http.ResponseWriter, _ *http.Request) {
-	// The public landing page can be indexed; temporary uploads retain noindex.
+	// allow indexing of the landing page while uploads keep noindex
 	w.Header().Del("X-Robots-Tag")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", landingCSP(s.cfg))

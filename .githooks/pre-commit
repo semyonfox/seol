@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# blocks staged files over the token limit (tokens = bytes / 4)
-# files already over the limit live in token-baseline.txt and may only shrink
-# run with --all to check every tracked file instead of the index (used by CI)
 set -euo pipefail
 
 limit=5000
@@ -38,15 +35,11 @@ done < <(git ls-files --eol -z)
 
 skipped() {
     case "$1" in
-        # lockfiles
         package-lock.json | */package-lock.json | go.sum | */go.sum | *.lock | *.lockb | pnpm-lock.yaml | */pnpm-lock.yaml | npm-shrinkwrap.json | */npm-shrinkwrap.json) return 0 ;;
-        # vendored code
         vendor/* | */vendor/* | third_party/* | */third_party/* | node_modules/* | */node_modules/*) return 0 ;;
-        # codegen by path
         *.pb.go | *_gen.go | *_generated.* | *.gen.* | *.min.js | *.min.css | *.map | generated/* | */generated/* | dist/* | build/*) return 0 ;;
     esac
     [ -n "${binary[$1]:-}" ] && return 0
-    # codegen by marker, using the conventions Go, protobuf and most generators follow
     show "$1" 2>/dev/null | head -c 2048 | grep -qiE 'code generated .* do not edit|@generated|auto-?generated' && return 0
     return 1
 }

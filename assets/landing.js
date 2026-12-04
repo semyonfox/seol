@@ -12,7 +12,6 @@
       !endpoint.startsWith("//") && !url.username && !url.password &&
       (url.protocol === "https:" || (endpoint.startsWith("/") && url.origin === location.origin));
   } catch {
-    // missing or invalid configuration keeps counts off
   }
   const configured = settings?.dataset.enabled === "true" && validEndpoint;
   const preferenceKey = "seol.telemetry.disabled";

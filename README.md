@@ -427,6 +427,11 @@ files over 5,000 tokens (bytes / 4). Lockfiles, generated code, binaries and
 vendored code are skipped. Files already over the limit are listed in
 `.githooks/token-baseline.txt` and may only shrink. `make check` runs setup too.
 
+CI and `make check` compare comment counts with `.comment-baseline`. Lower the
+entry when comments are removed. A new file starts at zero, and extra comment
+lines require a baseline change that reviewers can see. Short comments can
+record a local decision. Longer decisions belong in [docs/adr/](docs/adr/).
+
 Tests cover authentication, HTML publication, ZIP assets, traversal rejection,
 expiry, statistics, CSP containment, same-source updates, cache validation,
 atomic replacement, deletion, and post-delete access. `make cross-build`

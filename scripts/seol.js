@@ -38,10 +38,7 @@ function isGitHubReleaseHost(hostname) {
     hostname === "release-assets.githubusercontent.com";
 }
 
-// redirectAllowed keeps a GitHub release download on GitHub's hosts. The
-// checksum is fetched the same way as the binary, so a redirect of both to
-// another host would make a substituted binary verify. Other hosts may only
-// redirect to themselves.
+// ADR-0003 explains why downloads and checksums stay on trusted hosts.
 function redirectAllowed(currentURL, nextURL) {
   if (nextURL.protocol !== "https:") {
     return false;
@@ -125,8 +122,7 @@ async function installBinary(binaryPath, assetName) {
   }
   const expected = expectedLine.trim().split(/\s+/)[0];
   const actual = crypto.createHash("sha256").update(binary).digest("hex");
-  // Compare lengths first: timingSafeEqual throws on a length mismatch, which a
-  // malformed checksums.txt would otherwise surface as an opaque RangeError.
+  // timingSafeEqual throws on unequal lengths, including malformed checksums
   if (actual.length !== expected.length ||
       !crypto.timingSafeEqual(Buffer.from(actual), Buffer.from(expected))) {
     throw new Error(`checksum verification failed for ${assetName}`);
