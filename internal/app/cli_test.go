@@ -304,3 +304,45 @@ func closeTestServer(t *testing.T, server *Server) {
 		}
 	})
 }
+
+func TestClientFallsBackToTheDefaultServer(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_SERVER", "")
+	t.Setenv("SEOL_TOKEN", "")
+	if got := loadClientConfig().Server; got != defaultServer {
+		t.Fatalf("server = %q, want the default instance %q", got, defaultServer)
+	}
+}
+
+func TestConfiguredServerOverridesTheDefault(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", dir)
+	t.Setenv("SEOL_SERVER", "")
+	t.Setenv("SEOL_TOKEN", "")
+	if err := ConfigureCLI([]string{"--server", "https://private.example", "--token", "stored"}); err != nil {
+		t.Fatal(err)
+	}
+	if got := loadClientConfig().Server; got != "https://private.example" {
+		t.Fatalf("stored server = %q, want the configured host to win", got)
+	}
+	t.Setenv("SEOL_SERVER", "https://env.example")
+	if got := loadClientConfig().Server; got != "https://env.example" {
+		t.Fatalf("env server = %q, want the environment to win", got)
+	}
+}
+
+func TestBlankServerIsStillRejected(t *testing.T) {
+	if _, err := resolveServer("   "); err == nil {
+		t.Fatal("a blank --server must not fall through to a request against an empty host")
+	}
+}
+
+func TestClientRejectsMalformedPageIDs(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_SERVER", "https://pages.test")
+	t.Setenv("SEOL_TOKEN", "some-token")
+
+	if err := DeleteCLI([]string{"../../api/v1/stats"}); err == nil || !strings.Contains(err.Error(), "invalid page ID") {
+		t.Fatalf("error = %v", err)
+	}
+}

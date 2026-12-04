@@ -11,14 +11,16 @@
 6 internal/app/app.go
 5 internal/app/app_test.go
 3 internal/app/archive.go
+1 internal/app/artifact_policy_test.go
 8 internal/app/cli.go
 1 internal/app/cli_test.go
 6 internal/app/clientstate.go
 13 internal/app/database.go
 3 internal/app/expiry.go
-5 internal/app/hardening_test.go
 1 internal/app/htmlpolicy.go
 2 internal/app/landing.go
+2 internal/app/logging_test.go
+2 internal/app/page_lifecycle_test.go
 6 internal/app/pages.go
 8 internal/app/upload.go
 1 scripts/seol.js
