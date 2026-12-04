@@ -150,9 +150,7 @@ type Server struct {
 	uploadLimiter *uploadRateLimiter
 	uploadSlots   chan struct{}
 	landing       []byte
-	// contentMu serialises every change to a page directory together with the
-	// row that points at it, so a replace, delete, expiry or orphan sweep never
-	// sees the other half-done.
+	// ADR-0001 explains the lock shared by page and filesystem mutations.
 	contentMu sync.Mutex
 }
 
@@ -225,8 +223,7 @@ func configWithDefaults(cfg Config) Config {
 	if cfg.MaxConcurrent == 0 {
 		cfg.MaxConcurrent = defaultMaxConcurrent
 	}
-	// Zero means "unset" here; expiryUnlimited is the explicit "never" sentinel
-	// and must survive defaulting.
+	// preserve explicit unlimited expiry when defaulting an unset value
 	if cfg.DefaultExpiry == 0 {
 		cfg.DefaultExpiry = defaultExpiry
 	}
@@ -271,8 +268,7 @@ func (s *Server) Close() error {
 	return errors.Join(s.servedPage.Close(), s.db.Close())
 }
 
-// Serve runs until ctx is cancelled and only returns once in-flight requests
-// have finished, so the caller can close the database safely afterwards.
+// drain handlers before the caller can close their database
 func (s *Server) Serve(ctx context.Context) error {
 	go s.cleanupLoop(ctx)
 	shutdown := make(chan error, 1)
@@ -339,8 +335,7 @@ func (w *responseWriter) WriteHeader(status int) {
 	w.ResponseWriter.WriteHeader(status)
 }
 
-// ReadFrom keeps the sendfile path open for http.ServeContent, which the
-// wrapper would otherwise hide.
+// preserve the underlying sendfile path for http.ServeContent
 func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
 	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return rf.ReadFrom(src)
@@ -360,13 +355,9 @@ func logging(next http.Handler) http.Handler {
 	})
 }
 
-// redactedID replaces a page identifier in log output.
 const redactedID = "[id]"
 
-// redactPagePath strips page identifiers from a request path before it is
-// logged. A page ID is the capability that grants access to the page, so
-// writing one to the request log would leak the page to anyone who can read
-// logs. The surrounding path is kept so routes remain debuggable.
+// page IDs grant access, so log the route with its ID replaced
 func redactPagePath(path string) string {
 	segments := strings.Split(path, "/")
 	for i := 1; i < len(segments); i++ {
@@ -380,8 +371,7 @@ func redactPagePath(path string) string {
 	return strings.Join(segments, "/")
 }
 
-// redactError removes a page ID from an error before it is logged, since
-// file system errors carry the full page path.
+// filesystem errors can contain the complete page path
 func redactError(err error, id string) string {
 	return strings.ReplaceAll(err.Error(), id, redactedID)
 }

@@ -13,8 +13,7 @@ var errArchiveCollision = uploadError{400, "UNSAFE_ARCHIVE", "Archive contains d
 
 var errInvalidArchive = uploadError{400, "INVALID_ARCHIVE", "ZIP archive is invalid."}
 
-// maxEntryPath keeps every extracted path well inside PATH_MAX once it is
-// joined onto the data directory.
+// leave room under PATH_MAX for the data directory prefix
 const maxEntryPath = 1024
 
 func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int, error) {
@@ -23,8 +22,7 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 	if len(archive.File) > s.cfg.MaxFiles {
 		return 0, 0, uploadError{413, "TOO_MANY_FILES", "Archive contains too many entries."}
 	}
-	// A ZIP may legally repeat a name, and a name may collide with a directory
-	// created for another entry. Both are client errors, not server faults.
+	// ZIP permits duplicate names, but an upload must resolve to one file per path
 	seenFiles := make(map[string]bool)
 	seenDirs := make(map[string]bool)
 	for _, entry := range archive.File {
@@ -75,7 +73,6 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 	return total, files, nil
 }
 
-// safeEntryPath cleans an archive entry name or rejects it as unsafe.
 func safeEntryPath(name string) (string, error) {
 	unsafe := uploadError{400, "UNSAFE_ARCHIVE", "Archive contains an unsafe path."}
 	name = filepath.ToSlash(name)
@@ -94,8 +91,7 @@ func safeEntryPath(name string) (string, error) {
 	return clean, nil
 }
 
-// archiveCopyError separates a broken archive, which is the client's fault,
-// from a local write failure. Write failures come back as *fs.PathError.
+// a destination write failure arrives as *fs.PathError
 func archiveCopyError(err error) error {
 	var known uploadError
 	if errors.As(err, &known) {
@@ -111,7 +107,6 @@ func archiveCopyError(err error) error {
 	return errInvalidArchive
 }
 
-// markDirs records a path and each of its ancestors as directories.
 func markDirs(seen map[string]bool, path string) {
 	for path != "." && path != string(filepath.Separator) {
 		seen[path] = true
@@ -119,7 +114,6 @@ func markDirs(seen map[string]bool, path string) {
 	}
 }
 
-// conflictsWithParent reports whether an ancestor of path was written as a file.
 func conflictsWithParent(seenFiles map[string]bool, path string) bool {
 	for parent := filepath.Dir(path); parent != "." && parent != string(filepath.Separator); parent = filepath.Dir(parent) {
 		if seenFiles[parent] {

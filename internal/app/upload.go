@@ -15,21 +15,17 @@ import (
 	"time"
 )
 
-// uploadReadTimeout replaces the server's 30 second read timeout on upload
-// routes, so a full-size upload can finish over a slow link.
+// override the default deadline for full-size uploads on slow links
 const uploadReadTimeout = 10 * time.Minute
 
-// maxFieldBytes bounds the small text fields that travel with an upload.
 const maxFieldBytes = 4 << 10
 
-// preparedUpload is a validated page tree in a staging directory, plus the
-// form fields that came with it.
 type preparedUpload struct {
 	dir       string
 	size      int64
 	files     int
 	filename  string
-	title     string // from the form, else the HTML <title>
+	title     string
 	expiresIn string
 }
 
@@ -81,8 +77,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	// checked before the upload is received so a dead page fails fast, and
-	// again under the lock below.
+	// reject dead pages before reading the body, then recheck under the mutation lock
 	if _, err := s.activePage(id); err != nil {
 		writePageLookupError(w, err)
 		return
@@ -111,8 +106,7 @@ func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 		title = current.Title
 	}
 	final := s.versionPath(id, current.ContentVersion+1)
-	// only a crash between rename and update can leave this behind, and the
-	// row does not point at it.
+	// ADR-0001 explains why this unused version can be left on disk.
 	if err := os.RemoveAll(final); err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not prepare replacement.")
 		return
@@ -138,14 +132,11 @@ func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-// receiveUpload streams the multipart body into a staging directory and
-// validates the resulting tree. Nothing is buffered in memory beyond the
-// small text fields.
+// only small multipart fields are held in memory
 func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload preparedUpload, err error) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(uploadReadTimeout))
-	// the write deadline runs from the start of the request, so it must also
-	// outlast the slow read or the response is dropped after the page is stored.
+	// the write deadline starts before body reads and must leave time for the response
 	_ = controller.SetWriteDeadline(time.Now().Add(uploadReadTimeout + time.Minute))
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload+(1<<20))
 	reader, err := r.MultipartReader()
@@ -190,8 +181,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 				}
 				upload.files = 1
 			case ".zip":
-				// The archive is staged beside the extraction directory rather
-				// than inside it, so an entry cannot collide with it.
+				// stage the ZIP beside the output directory so entries cannot collide with it
 				staged, err := os.CreateTemp(staging, stagingPrefix+"*.zip")
 				if err != nil {
 					return upload, err
@@ -254,8 +244,7 @@ func readField(part io.Reader) (string, error) {
 	return string(value), nil
 }
 
-// requestBodyError reports a body over the size cap as 413 and any other
-// broken body as 400. Local write failures pass through as server errors.
+// pass through local write failures so only malformed requests become 400s
 func requestBodyError(err error) error {
 	var known uploadError
 	if errors.As(err, &known) {
@@ -280,9 +269,7 @@ func copyLimited(path string, source io.Reader, limit int64) (int64, error) {
 	return copyInto(out, source, limit)
 }
 
-// copyBuffers is shared by every upload copy. The sources are multipart parts
-// and ZIP entries, never files or sockets, so os.File.ReadFrom has no fast path
-// for them and would allocate a fresh 32 KiB buffer per extracted file.
+// multipart and ZIP readers have no sendfile path, so share their copy buffers
 var copyBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
 
 func copyInto(out *os.File, source io.Reader, limit int64) (int64, error) {

@@ -29,8 +29,7 @@ type page struct {
 }
 
 func openDatabase(path string) (*sql.DB, error) {
-	// the database lists every live page ID, and each ID grants access to its
-	// page. SQLite gives the WAL and shared-memory files the database's mode.
+	// page IDs grant access, and SQLite uses the database mode for its WAL files
 	file, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o600)
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -45,14 +44,12 @@ func openDatabase(path string) (*sql.DB, error) {
 			return nil, fmt.Errorf("restrict database permissions: %w", err)
 		}
 	}
-	// WAL with synchronous=NORMAL stays consistent after a crash and can only
-	// lose the latest commits on power loss, which suits temporary pages.
+	// WAL with synchronous=NORMAL tolerates losing recent commits on power loss
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}
-	// WAL lets readers run beside the single writer. Page serving is read-only,
-	// so a few connections keep it from queueing behind uploads.
+	// WAL lets page reads run alongside the single writer
 	db.SetMaxOpenConns(4)
 	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS pages (
 		id TEXT PRIMARY KEY,
@@ -79,10 +76,7 @@ func openDatabase(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// migratePages adds columns missing from older schemas and backfills them in
-// one transaction, so an interrupted upgrade leaves the column absent and the
-// next start redoes both. The backfills only touch rows written before their
-// column existed, and rerunning them later would rewrite current values.
+// the schema and backfills commit together so a partial upgrade can be retried
 func migratePages(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -120,7 +114,6 @@ func migratePages(db *sql.DB) error {
 			}
 		}
 	}
-	// recreated on every start so a changed rule replaces the old one.
 	for _, statement := range pageLifecycleTriggers {
 		if _, err := tx.Exec(statement); err != nil {
 			return err
@@ -129,17 +122,7 @@ func migratePages(db *sql.DB) error {
 	return tx.Commit()
 }
 
-// pageLifecycleTriggers make the database refuse any write that breaks a
-// page's lifecycle, wherever the write comes from:
-//
-//	insert -> active (files kept)
-//	active -> expired | deleted
-//	expired -> deleted
-//	expired | deleted (files kept) -> files removed
-//
-// a dead page never comes back, removed files never come back, and a live page
-// never loses its files. content_version only moves forward, because the sweep
-// deletes every version directory the row does not point at.
+// ADR-0001 describes the lifecycle shared with file cleanup.
 var pageLifecycleTriggers = []string{
 	`DROP TRIGGER IF EXISTS pages_lifecycle_insert`,
 	`CREATE TRIGGER pages_lifecycle_insert BEFORE INSERT ON pages
@@ -226,9 +209,7 @@ func (s *Server) cleanupExpired() {
 	s.sweepOrphanedPages()
 }
 
-// unreclaimedPageIDs lists dead pages whose files are still on disk. Without
-// the files_removed filter the sweep would re-remove every page ever published
-// on every tick.
+// skip reclaimed rows so the sweep does not revisit all past uploads
 func (s *Server) unreclaimedPageIDs() ([]string, error) {
 	rows, err := s.db.Query(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
 	if err != nil {
@@ -246,14 +227,11 @@ func (s *Server) unreclaimedPageIDs() ([]string, error) {
 	return ids, rows.Err()
 }
 
-// reclaimPageFiles removes a dead page's content and records that it is gone. A
-// failure leaves the flag unset so the next sweep retries.
+// a failed removal leaves files_removed unset so the next sweep retries
 func (s *Server) reclaimPageFiles(id string) {
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
-	// the files go before the row records it, so the lifecycle trigger alone
-	// would only catch a live page after its content was already deleted. No
-	// page leaves a dead status, so this check holds until the lock drops.
+	// check before removal because a database trigger cannot undo a disk delete
 	var dead bool
 	if err := s.db.QueryRow(`SELECT status != 'active' FROM pages WHERE id = ?`, id).Scan(&dead); err != nil || !dead {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -270,14 +248,11 @@ func (s *Server) reclaimPageFiles(id string) {
 	}
 }
 
-// expireIfDue marks one page expired and reclaims its files, but only if it is
-// still due. A replace or expiry change may have extended it since the caller
-// read the row, and then it reports false.
+// recheck the deadline in the update because a concurrent renewal may extend it
 func (s *Server) expireIfDue(id string) bool {
 	now := time.Now().UTC().Format(time.RFC3339)
 	result, err := s.db.Exec(`UPDATE pages SET status='expired' WHERE id=? AND status='active' AND expires_at IS NOT NULL AND expires_at<=?`, id, now)
 	if err != nil {
-		// the cleanup loop retries, so the caller still serves the page as gone.
 		slog.Error("expire page", "page_id", redactedID, "error", redactError(err, id))
 		return false
 	}
@@ -292,10 +267,7 @@ func (s *Server) versionPath(id string, version int) string {
 	return filepath.Join(s.cfg.DataDir, "pages", id, fmt.Sprintf("v%d", version))
 }
 
-// sweepOrphanedPages removes page directories with no live row and version
-// directories the row no longer points at. A crash between moving content into
-// place and recording it leaves these behind, and a stale next version would
-// otherwise block every later replace of that page.
+// ADR-0001 explains which orphaned directories are safe to remove.
 func (s *Server) sweepOrphanedPages() {
 	root := filepath.Join(s.cfg.DataDir, "pages")
 	entries, err := os.ReadDir(root)
@@ -310,8 +282,6 @@ func (s *Server) sweepOrphanedPages() {
 	}
 }
 
-// settled reports whether a directory is old enough that no upload in any
-// process can still be moving it into place. contentMu only covers this one.
 func settled(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.ModTime().Before(time.Now().Add(-stagingGrace))
@@ -337,7 +307,6 @@ func (s *Server) sweepPageDir(root, id string) {
 		return
 	}
 	if status != "active" {
-		// expired and deleted pages are reclaimed by their own sweep.
 		return
 	}
 	versions, err := os.ReadDir(filepath.Join(root, id))
@@ -356,21 +325,16 @@ func (s *Server) sweepPageDir(root, id string) {
 	}
 }
 
-// stagingPrefix names the in-progress upload directories and archives that live
-// under pages/. It cannot collide with a page ID, which is always 22 characters
-// of URL-safe base64.
+// the dot prefix cannot occur in a URL-safe base64 page ID
 const stagingPrefix = ".seol-staging-"
 
-// legacyStagingPrefix named staging directories before stagingPrefix. It is
-// swept too, so upgrading reclaims orphans left by an earlier version.
+// older releases used this prefix and can leave staging orphans
 const legacyStagingPrefix = ".upload-"
 
-// stagingGrace is far longer than the server write timeout, so the sweep can
-// never reclaim an upload that is still being received.
+// the grace period exceeds the upload deadline so an in-flight tree survives cleanup
 const stagingGrace = time.Hour
 
-// sweepStaging reclaims staging directories and archives orphaned by a crash or
-// restart, which the request-scoped cleanup cannot cover.
+// a crash can leave staging files behind before request cleanup runs
 func (s *Server) sweepStaging() {
 	root := filepath.Join(s.cfg.DataDir, "pages")
 	entries, err := os.ReadDir(root)

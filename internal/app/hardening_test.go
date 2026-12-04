@@ -90,8 +90,6 @@ func TestArtifactSubresourcesAreNotBlockedByResourcePolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		// The CSP sandbox directive gives the page an opaque origin, so a
-		// same-origin resource policy would block the page's own stylesheet.
 		if got := resp.Header.Get("Cross-Origin-Resource-Policy"); got != "cross-origin" {
 			t.Fatalf("%q resource policy = %q, want cross-origin", path, got)
 		}
@@ -117,8 +115,6 @@ func TestExpiredAndMissingArtifactsKeepTheirPolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
-		// Both the gone page and the broken-link page are HTML, so both carry
-		// the artifact policy.
 		if got := resp.Header.Get("Content-Security-Policy"); got != artifactCSP {
 			t.Fatalf("%s policy = %q", target, got)
 		}
@@ -162,7 +158,6 @@ func TestPublishNeverWhenMaximumIsUnlimited(t *testing.T) {
 		t.Fatalf("ttl_seconds = %d, want a negative unlimited marker", p.TTLSeconds)
 	}
 
-	// A replacement must inherit "never" rather than deriving a bogus expiry.
 	replaced := replaceTestFile(t, web.URL, p.ID, []byte("<h1>second</h1>"))
 	if replaced.ExpiresAt != nil {
 		t.Fatalf("replacement expires_at = %v, want null", *replaced.ExpiresAt)
@@ -200,7 +195,6 @@ func TestCleanupRetriesWhenFileRemovalFails(t *testing.T) {
 	}
 	closeTestServer(t, s)
 
-	// An unreclaimable row keeps its flag unset so a later sweep tries again.
 	if _, err := s.db.Exec(`INSERT INTO pages(id,title,status,created_at,updated_at,size_bytes,file_count,content_version,ttl_seconds) VALUES('not-a-valid-page-id','','active','','',0,0,1,86400)`); err != nil {
 		t.Fatal(err)
 	}
@@ -294,8 +288,7 @@ func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 	}
 	path := filepath.Join(dir, "seol.db")
 
-	// A database written by a version that predates files_removed, holding one
-	// live page and one already-deleted page whose files are still on disk.
+	// an older database has a live page and a deleted page with files still on disk
 	legacy, err := sql.Open("sqlite", path)
 	if err != nil {
 		t.Fatal(err)
@@ -328,7 +321,6 @@ func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	// An in-progress upload orphaned by the crash that ended the old process.
 	orphan, err := os.MkdirTemp(filepath.Join(dir, "pages"), legacyStagingPrefix)
 	if err != nil {
 		t.Fatal(err)
@@ -344,7 +336,6 @@ func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 	}
 	closeTestServer(t, s)
 
-	// Existing metadata survives the migration untouched.
 	var title, status string
 	var ttl, removed int64
 	if err := s.db.QueryRow(`SELECT title, status, ttl_seconds, files_removed FROM pages WHERE id = ?`, live).Scan(&title, &status, &ttl, &removed); err != nil {
@@ -356,7 +347,6 @@ func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 
 	s.cleanupExpired()
 
-	// The live page keeps its content and still serves.
 	web := httptest.NewServer(s.httpServer.Handler)
 	defer web.Close()
 	resp, err := http.Get(web.URL + "/p/" + live + "/")
@@ -368,7 +358,6 @@ func TestUpgradeFromSchemaWithoutFilesRemoved(t *testing.T) {
 		t.Fatalf("live page after upgrade: status=%d body=%q", resp.StatusCode, body)
 	}
 
-	// The deleted page is reclaimed exactly once and then left alone.
 	if _, err := os.Stat(filepath.Join(dir, "pages", dead)); !os.IsNotExist(err) {
 		t.Fatalf("deleted page files survived the upgrade sweep: %v", err)
 	}
@@ -445,7 +434,6 @@ func TestReplaceIsRateLimited(t *testing.T) {
 	defer web.Close()
 
 	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>hello</h1>"), "")
-	// The publish above consumed one of the two permits.
 	replaceTestFile(t, web.URL, p.ID, []byte("<h1>second</h1>"))
 
 	resp := rawReplace(t, web.URL, p.ID, []byte("<h1>third</h1>"))
@@ -573,8 +561,6 @@ func TestChoiceExamplePublishesAndServes(t *testing.T) {
 		t.Fatal("served page lost its choice inputs")
 	}
 	csp := resp.Header.Get("Content-Security-Policy")
-	// The choice page needs no JavaScript, so it works regardless of whether the
-	// sandbox permits scripts. What matters is that it can never be submitted.
 	for _, required := range []string{"sandbox", "form-action 'none'", "frame-ancestors 'none'"} {
 		if !strings.Contains(csp, required) {
 			t.Fatalf("CSP %q is missing %q", csp, required)
@@ -583,8 +569,7 @@ func TestChoiceExamplePublishesAndServes(t *testing.T) {
 }
 
 func TestRepeatedInputTypeUsesTheRenderedValue(t *testing.T) {
-	// A browser honours the first type attribute. Reading the last one would
-	// let "<input type=text type=radio>" through as a rendered text box.
+	// browsers use the first type attribute when an input declares it twice
 	for markup, wantViolation := range map[string]bool{
 		`<input type="radio" id="a">`:             false,
 		`<input type="text" type="radio" id="a">`: true,

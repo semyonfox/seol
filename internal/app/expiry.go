@@ -8,12 +8,10 @@ import (
 	"time"
 )
 
-// expiryUnlimited marks "never expires". It is a distinct sentinel rather than
-// zero so an unset configuration value can still fall back to a default.
+// zero is reserved for an unset default, so unlimited needs its own sentinel
 const expiryUnlimited = time.Duration(-1)
 
-// resolveExpiry turns a requested expiry into a TTL. An empty request keeps
-// fallback, capped at the current maximum in case the operator lowered it.
+// a retained TTL must respect a maximum lowered since the original upload
 func (s *Server) resolveExpiry(value string, fallback time.Duration) (time.Duration, error) {
 	maxExpiry := s.cfg.MaxExpiry
 	if strings.TrimSpace(value) == "" {
@@ -32,8 +30,6 @@ func (s *Server) resolveExpiry(value string, fallback time.Duration) (time.Durat
 	return ttl, nil
 }
 
-// expiresAt is the stored expiry for a TTL starting now: nil (SQL NULL) when
-// the page never expires.
 func expiresAt(ttl time.Duration, now time.Time) *string {
 	if ttl == expiryUnlimited {
 		return nil

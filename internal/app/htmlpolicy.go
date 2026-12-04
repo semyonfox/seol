@@ -80,8 +80,7 @@ func passiveHTMLViolation(path string) (string, error) {
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
 		}
-		// TagName and TagAttr give the same lowercased names and unescaped
-		// values as Token, without copying every tag into strings.
+		// TagName and TagAttr normalise names and values without allocating strings per tag
 		rawTag, moreAttr := tokenizer.TagName()
 		tag := string(rawTag)
 		if activeHTMLTags[tag] {
@@ -95,7 +94,6 @@ func passiveHTMLViolation(path string) (string, error) {
 			var key, raw []byte
 			key, raw, moreAttr = tokenizer.TagAttr()
 			name := string(key)
-			// only these attributes have their value inspected.
 			value := ""
 			switch name {
 			case "type", "href", "src", "xlink:href", "action", "formaction", "http-equiv":
@@ -140,9 +138,7 @@ func passiveHTMLViolation(path string) (string, error) {
 	}
 }
 
-// documentKind selects the parser that matches how the browser will read the
-// file. XML types are not run through the HTML tokeniser: it hides markup
-// inside raw-text elements and does not see a namespace prefix.
+// ADR-0002 explains why XML needs its own parser.
 func documentKind(name string) string {
 	extension := strings.ToLower(filepath.Ext(name))
 	switch extension {
@@ -277,8 +273,6 @@ func xmlStartViolation(element xml.StartElement) string {
 	return ""
 }
 
-// cleanTitle collapses whitespace, drops control characters that would reach
-// a terminal through seol list, and caps the length.
 func cleanTitle(value string) string {
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

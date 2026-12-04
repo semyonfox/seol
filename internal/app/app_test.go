@@ -253,8 +253,6 @@ func TestUploadServeListDelete(t *testing.T) {
 			t.Fatalf("artifact CSP missing %q: %q", directive, csp)
 		}
 	}
-	// Inline script may run, but only in an opaque origin with no same-origin
-	// access, no external code, and no network.
 	for _, forbidden := range []string{"allow-same-origin", "allow-forms", "script-src 'self'"} {
 		if strings.Contains(csp, forbidden) {
 			t.Fatalf("artifact CSP must not contain %q: %q", forbidden, csp)
@@ -403,8 +401,6 @@ func TestArtifactPolicyFollowsContentType(t *testing.T) {
 	})
 	created := uploadTestFile(t, web.URL, "site.zip", archive, "")
 
-	// browsers run script in XML documents too, so only types opened in a
-	// built-in viewer go without the policy, which would break that viewer.
 	for _, test := range []struct {
 		path          string
 		contentType   string
@@ -467,8 +463,6 @@ func TestConcurrentReplacesAllSucceed(t *testing.T) {
 	defer web.Close()
 	created := uploadTestFile(t, web.URL, "page.html", []byte("<h1>v1</h1>"), "")
 
-	// a version directory left by a crash between rename and update must not
-	// block the page.
 	if err := os.MkdirAll(s.versionPath(created.ID, 2), 0o750); err != nil {
 		t.Fatal(err)
 	}
@@ -527,8 +521,7 @@ func TestRejectsActiveHTML(t *testing.T) {
 		"form":            `<form action="/submit"><input name="secret"></form>`,
 		"meta refresh":    `<meta http-equiv="refresh" content="0;url=https://example.com">`,
 		"iframe":          `<iframe src="https://example.com"></iframe>`,
-		// the policy relies on the tokenizer to lowercase names and unescape
-		// values, so a check against raw markup would miss these.
+		// exercise case folding and entity decoding rather than matching raw markup
 		"uppercase iframe":       `<IFRAME SRC="https://example.com"></IFRAME>`,
 		"uppercase meta refresh": `<META HTTP-EQUIV="Refresh" CONTENT="0">`,
 		"escaped javascript":     `<a HREF="&#106;ava&#x53;cript:alert(1)">click</a>`,
@@ -928,8 +921,7 @@ func benchMultipart(b *testing.B, name string, data []byte) ([]byte, string) {
 	return body.Bytes(), writer.FormDataContentType()
 }
 
-// benchSite is a typical report: an index, a stylesheet, a script and some
-// images, with enough markup for the HTML policy check to do real work.
+// simulate a report with enough markup to exercise validation
 func benchSite(b *testing.B) []byte {
 	b.Helper()
 	var buf bytes.Buffer
@@ -965,8 +957,7 @@ func BenchmarkUploadZIP(b *testing.B) {
 	}
 }
 
-// discardWriter keeps the response body out of the serving benchmarks, which
-// would otherwise mostly measure httptest.ResponseRecorder growing its buffer.
+// discard output so the benchmark excludes response buffer growth
 type discardWriter struct {
 	header http.Header
 	status int
@@ -983,8 +974,7 @@ func (w *discardWriter) Write(data []byte) (int, error) {
 
 func (w *discardWriter) WriteHeader(status int) { w.status = status }
 
-// ReadFrom stands in for the connection's sendfile path, which copies a file
-// without a user-space buffer.
+// model sendfile without a user-space buffer
 func (w *discardWriter) ReadFrom(src io.Reader) (int64, error) {
 	if w.status == 0 {
 		w.status = http.StatusOK
