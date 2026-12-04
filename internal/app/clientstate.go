@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/gofrs/flock"
 )
 
 type clientConfig struct{ Server, Token string }
@@ -185,17 +188,25 @@ func loadClientPageState() (clientPageState, error) {
 	return state, nil
 }
 
-// reload under the lock so concurrent publishers keep each other's entries
 func updateClientPageState(change func(*clientPageState)) error {
 	path, err := clientPageStatePath()
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(path + ".lock")
-	if err != nil {
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	defer unlock()
+	// lock across reload and save, using a stable file separate from the sentinel older clients remove
+	lock := flock.New(path + ".flock")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	if _, err := lock.TryLockContext(ctx, 20*time.Millisecond); err != nil {
+		if errors.Is(err, context.DeadlineExceeded) {
+			return fmt.Errorf("another seol process is holding %s: %w", lock.Path(), err)
+		}
+		return err
+	}
+	defer lock.Close()
 	state, err := loadClientPageState()
 	if err != nil {
 		return err
@@ -206,32 +217,6 @@ func updateClientPageState(change func(*clientPageState)) error {
 		return err
 	}
 	return writePrivateFile(path, append(data, '\n'))
-}
-
-func lockFile(path string) (func(), error) {
-	const staleLock = 30 * time.Second
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return nil, err
-	}
-	deadline := time.Now().Add(10 * time.Second)
-	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if err == nil {
-			file.Close()
-			return func() { _ = os.Remove(path) }, nil
-		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > staleLock {
-			_ = os.Remove(path)
-			continue
-		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("another seol process is holding %s", path)
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
 }
 
 func sourceStateKey(server, source string) (string, error) {

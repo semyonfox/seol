@@ -2,9 +2,11 @@ package app
 
 import (
 	"archive/zip"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -109,6 +111,47 @@ func TestSaveClientPageStateRestrictsExistingFilePermissions(t *testing.T) {
 	}
 	if got := info.Mode().Perm(); got != 0o600 {
 		t.Fatalf("state mode = %04o, want 0600", got)
+	}
+}
+
+func TestClientPageStateRecoversAfterWriterExit(t *testing.T) {
+	const child = "SEOL_TEST_EXIT_DURING_STATE_UPDATE"
+	const interrupted = 42
+	if os.Getenv(child) == "1" {
+		err := updateClientPageState(func(*clientPageState) { os.Exit(interrupted) })
+		t.Fatalf("child failed to enter the state update: %v", err)
+	}
+	config := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", config)
+	t.Setenv("APPDATA", config)
+	if dir, err := os.UserConfigDir(); err != nil || dir != config {
+		t.Skip("this platform does not allow an isolated config directory through these variables")
+	}
+
+	if err := updateClientPageState(func(state *clientPageState) {
+		state.Pages["existing"] = "first"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestClientPageStateRecoversAfterWriterExit$")
+	cmd.Env = append(os.Environ(), child+"=1")
+	output, err := cmd.CombinedOutput()
+	var exitErr *exec.ExitError
+	if !errors.As(err, &exitErr) || exitErr.ExitCode() != interrupted {
+		t.Fatalf("interrupted writer: %v\n%s", err, output)
+	}
+
+	if err := updateClientPageState(func(state *clientPageState) {
+		state.Pages["new"] = "second"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	state, err := loadClientPageState()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if state.Pages["existing"] != "first" || state.Pages["new"] != "second" {
+		t.Fatalf("saved pages = %v, want both entries", state.Pages)
 	}
 }
 

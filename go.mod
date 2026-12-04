@@ -7,6 +7,7 @@ go 1.26.0
 toolchain go1.26.11
 
 require (
+	github.com/gofrs/flock v0.13.2
 	golang.org/x/net v0.63.0
 	modernc.org/sqlite v1.64.0
 )
