@@ -417,9 +417,15 @@ operational and security logs remain separate.
 Requires Go 1.26 or newer.
 
 ```bash
+make setup
 make check
 make docker
 ```
+
+`make setup` points Git at `.githooks/`, whose pre-commit hook blocks staged
+files over 5,000 tokens (bytes / 4). Lockfiles, generated code, binaries and
+vendored code are skipped. Files already over the limit are listed in
+`.githooks/token-baseline.txt` and may only shrink. `make check` runs setup too.
 
 Tests cover authentication, HTML publication, ZIP assets, traversal rejection,
 expiry, statistics, CSP containment, same-source updates, cache validation,

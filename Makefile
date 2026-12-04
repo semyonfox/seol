@@ -1,4 +1,7 @@
-.PHONY: build test check format cross-build npm-pack docker
+.PHONY: setup build test check format cross-build npm-pack docker
+
+setup:
+	git config core.hooksPath .githooks
 
 build:
 	go build -trimpath -o seol ./cmd/seol
@@ -6,7 +9,8 @@ build:
 test:
 	go test -race ./...
 
-check:
+check: setup
+	.githooks/pre-commit --all
 	@unformatted="$$(gofmt -l cmd internal)"; \
 	test -z "$$unformatted" || { echo "Run 'make format' to format:" >&2; echo "$$unformatted" >&2; exit 1; }
 	go vet ./...

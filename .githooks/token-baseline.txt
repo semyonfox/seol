@@ -1,0 +1,4 @@
+# files that were over the 5000 token limit when the pre-commit hook landed
+# format: <tokens> <path>. entries may only be lowered or removed, never added or raised
+8754 internal/app/app_test.go
+7004 internal/app/hardening_test.go
