@@ -67,7 +67,7 @@ func ConfigureCLI(args []string) error {
 		return errors.New("usage: seol configure [--server URL] [--token TOKEN]")
 	}
 	next := clientConfig{Server: resolved, Token: *token}
-	// ADR-0003 explains why stored tokens stay with their configured server.
+	// carrying a saved token to a different server would disclose it to that host (ADR-0003)
 	if next.Token == "" && stored.Token != "" {
 		if sameServer(stored.serverOrDefault(), resolved) {
 			next.Token = stored.Token
@@ -265,7 +265,7 @@ func sendUpload(method, endpoint, token string, body []byte, contentType string)
 	return resp.StatusCode, responseBody, err
 }
 
-// skip hidden paths to keep local config and Git metadata out of the upload
+// omit hidden directory entries so .env files and Git metadata stay out of public uploads
 func uploadPath(path string) (upload string, skipped int, cleanup func(), err error) {
 	cleanup = func() {}
 	info, err := os.Stat(path)
@@ -316,7 +316,7 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 			return err
 		}
 		defer in.Close()
-		// the path can change between the directory walk and open
+		// the file could be swapped for a symlink after the walk, so verify the open file
 		opened, err := in.Stat()
 		if err != nil {
 			return err

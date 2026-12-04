@@ -217,6 +217,8 @@ func renderLandingPage(cfg Config) ([]byte, error) {
 	return page.Bytes(), nil
 }
 
+// allow telemetry connections only when enabled. Configuration validation
+// restricts the endpoint to HTTPS or a same-origin path
 func landingCSP(cfg Config) string {
 	connect := "'none'"
 	if cfg.TelemetryEnabled {

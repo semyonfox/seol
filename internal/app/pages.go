@@ -288,13 +288,16 @@ func openRegular(path string) (*os.File, os.FileInfo, error) {
 
 func setArtifactCommonHeaders(w http.ResponseWriter) {
 	w.Header().Set("Cross-Origin-Opener-Policy", "same-origin")
-	// ADR-0002 explains resource sharing for opaque origins.
+	// a same-origin policy would block styles, images and fonts for the sandboxed
+	// page's opaque origin. The unguessable URL still controls access (ADR-0002)
 	w.Header().Set("Cross-Origin-Resource-Policy", "cross-origin")
 	w.Header().Set("Permissions-Policy", "accelerometer=(), autoplay=(), camera=(), clipboard-read=(), clipboard-write=(), display-capture=(), encrypted-media=(), fullscreen=(), geolocation=(), gyroscope=(), magnetometer=(), microphone=(), midi=(), payment=(), picture-in-picture=(), publickey-credentials-get=(), screen-wake-lock=(), serial=(), usb=(), web-share=(), xr-spatial-tracking=()")
 	w.Header().Set("Referrer-Policy", "no-referrer")
 }
 
-// ADR-0002 explains the built-in viewer exceptions.
+// browsers can execute scripts in XML as well as HTML and SVG, so sandbox by
+// default. PDF, audio and video cannot run page script and need built-in
+// viewers the sandbox breaks (ADR-0002)
 func setArtifactContentPolicy(w http.ResponseWriter, contentType string) {
 	mediaType, _, err := mime.ParseMediaType(contentType)
 	if err != nil {
@@ -376,7 +379,8 @@ func isExpired(value string) bool {
 	return err == nil && !time.Now().UTC().Before(expiry)
 }
 
-// the Alpine image ships without host MIME tables
+// pin the served types so MIME-dependent policy is consistent even in
+// the Alpine image, which ships without host MIME tables
 func registerContentTypes() {
 	for extension, contentType := range map[string]string{
 		".css":         "text/css; charset=utf-8",

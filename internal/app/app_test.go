@@ -401,6 +401,8 @@ func TestArtifactPolicyFollowsContentType(t *testing.T) {
 	})
 	created := uploadTestFile(t, web.URL, "site.zip", archive, "")
 
+	// XML can run page script and needs the sandbox. Built-in PDF and audio
+	// viewers need the exception because the sandbox breaks them
 	for _, test := range []struct {
 		path          string
 		contentType   string
@@ -463,6 +465,8 @@ func TestConcurrentReplacesAllSucceed(t *testing.T) {
 	defer web.Close()
 	created := uploadTestFile(t, web.URL, "page.html", []byte("<h1>v1</h1>"), "")
 
+	// simulate a crash after the rename and before the row update. The leftover
+	// directory must not block a replacement
 	if err := os.MkdirAll(s.versionPath(created.ID, 2), 0o750); err != nil {
 		t.Fatal(err)
 	}

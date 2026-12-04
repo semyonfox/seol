@@ -29,7 +29,8 @@ func loadClientConfig() clientConfig {
 	return clientConfig{Server: server, Token: clientTokenFor(server)}
 }
 
-// ADR-0003 explains how the client scopes stored credentials.
+// SEOL_TOKEN is explicit for this run. Keep saved tokens bound to their
+// configured server so a server override cannot disclose them (ADR-0003)
 func clientTokenFor(server string) string {
 	if token := os.Getenv("SEOL_TOKEN"); token != "" {
 		return token
@@ -41,6 +42,7 @@ func clientTokenFor(server string) string {
 	return ""
 }
 
+// a stored token without a server belongs to the default instance
 func (c clientConfig) serverOrDefault() string {
 	if c.Server == "" {
 		return defaultServer
@@ -102,7 +104,7 @@ func clientConfigDir() (string, error) {
 	return filepath.Join(dir, "seol"), nil
 }
 
-// rename lets concurrent readers see a complete old or new private file
+// rename an owner-only file so a crash or concurrent reader cannot see a partial write
 func writePrivateFile(path string, content []byte) error {
 	// keep symlinks used by configuration managers such as Stow
 	if target, err := filepath.EvalSymlinks(path); err == nil {
@@ -134,7 +136,7 @@ type clientPageState struct {
 	History map[string]clientPageEntry `json:"history"`
 }
 
-// ADR-0003 records what the client stores locally.
+// keep link metadata locally without retaining uploaded content (ADR-0003)
 type clientPageEntry struct {
 	ID          string  `json:"id"`
 	URL         string  `json:"url"`

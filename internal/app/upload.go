@@ -106,7 +106,8 @@ func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 		title = current.Title
 	}
 	final := s.versionPath(id, current.ContentVersion+1)
-	// ADR-0001 explains why this unused version can be left on disk.
+	// a crash between rename and update can leave this directory behind.
+	// the row still points to the previous version, so removal is safe (ADR-0001)
 	if err := os.RemoveAll(final); err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not prepare replacement.")
 		return
@@ -136,7 +137,8 @@ func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload preparedUpload, err error) {
 	controller := http.NewResponseController(w)
 	_ = controller.SetReadDeadline(time.Now().Add(uploadReadTimeout))
-	// the write deadline starts before body reads and must leave time for the response
+	// the write deadline starts before body reads. It must outlast the upload
+	// so the client can get a response after the page is stored
 	_ = controller.SetWriteDeadline(time.Now().Add(uploadReadTimeout + time.Minute))
 	r.Body = http.MaxBytesReader(w, r.Body, s.cfg.MaxUpload+(1<<20))
 	reader, err := r.MultipartReader()
