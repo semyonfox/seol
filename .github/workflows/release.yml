@@ -111,7 +111,8 @@ jobs:
           files: dist/*
 
   # the launcher needs the release assets before npm publishes the package
-  # npm trusted publishing must point at this repo and workflow
+  # npm publishing uses GitHub OIDC without a stored npm token.
+  # the trusted publisher on npmjs.com must name semyonfox/seol and release.yml
   npm:
     needs: publish
     runs-on: ubuntu-latest

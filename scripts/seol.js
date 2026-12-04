@@ -38,7 +38,8 @@ function isGitHubReleaseHost(hostname) {
     hostname === "release-assets.githubusercontent.com";
 }
 
-// ADR-0003 explains why downloads and checksums stay on trusted hosts.
+// keep both the binary and checksum on trusted release hosts so a redirect
+// cannot substitute both. Other download hosts may only redirect to themselves (ADR-0003)
 function redirectAllowed(currentURL, nextURL) {
   if (nextURL.protocol !== "https:") {
     return false;

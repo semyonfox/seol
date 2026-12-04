@@ -44,7 +44,8 @@ func openDatabase(path string) (*sql.DB, error) {
 			return nil, fmt.Errorf("restrict database permissions: %w", err)
 		}
 	}
-	// WAL with synchronous=NORMAL tolerates losing recent commits on power loss
+	// WAL with synchronous=NORMAL stays consistent after a crash. Losing
+	// recent commits on power loss is acceptable for temporary pages
 	db, err := sql.Open("sqlite", path+"?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=synchronous(NORMAL)&_pragma=foreign_keys(1)")
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
@@ -76,7 +77,8 @@ func openDatabase(path string) (*sql.DB, error) {
 	return db, nil
 }
 
-// the schema and backfills commit together so a partial upgrade can be retried
+// the schema and backfills commit together so a partial upgrade can be retried.
+// backfill only new columns so a later startup cannot overwrite current values
 func migratePages(db *sql.DB) error {
 	tx, err := db.Begin()
 	if err != nil {
@@ -114,6 +116,7 @@ func migratePages(db *sql.DB) error {
 			}
 		}
 	}
+	// recreate the triggers on startup so upgrades replace the old rules
 	for _, statement := range pageLifecycleTriggers {
 		if _, err := tx.Exec(statement); err != nil {
 			return err
@@ -122,7 +125,8 @@ func migratePages(db *sql.DB) error {
 	return tx.Commit()
 }
 
-// ADR-0001 describes the lifecycle shared with file cleanup.
+// dead pages and removed files cannot come back. Keep content versions
+// moving forward because the sweep removes unreferenced versions (ADR-0001)
 var pageLifecycleTriggers = []string{
 	`DROP TRIGGER IF EXISTS pages_lifecycle_insert`,
 	`CREATE TRIGGER pages_lifecycle_insert BEFORE INSERT ON pages
@@ -231,7 +235,8 @@ func (s *Server) unreclaimedPageIDs() ([]string, error) {
 func (s *Server) reclaimPageFiles(id string) {
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
-	// check before removal because a database trigger cannot undo a disk delete
+	// check before removal because a database trigger cannot undo a disk delete.
+	// a dead page cannot return to active while we hold the lock
 	var dead bool
 	if err := s.db.QueryRow(`SELECT status != 'active' FROM pages WHERE id = ?`, id).Scan(&dead); err != nil || !dead {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
@@ -267,7 +272,8 @@ func (s *Server) versionPath(id string, version int) string {
 	return filepath.Join(s.cfg.DataDir, "pages", id, fmt.Sprintf("v%d", version))
 }
 
-// ADR-0001 explains which orphaned directories are safe to remove.
+// a crash before recording a new version can leave it on disk. Sweep
+// unreferenced versions so they cannot obstruct later replacements (ADR-0001)
 func (s *Server) sweepOrphanedPages() {
 	root := filepath.Join(s.cfg.DataDir, "pages")
 	entries, err := os.ReadDir(root)
@@ -282,6 +288,8 @@ func (s *Server) sweepOrphanedPages() {
 	}
 }
 
+// contentMu is process-local. Give other processes a grace period
+// to finish placing files before the sweep removes them
 func settled(path string) bool {
 	info, err := os.Stat(path)
 	return err == nil && info.ModTime().Before(time.Now().Add(-stagingGrace))

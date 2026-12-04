@@ -138,7 +138,8 @@ func passiveHTMLViolation(path string) (string, error) {
 	}
 }
 
-// ADR-0002 explains why XML needs its own parser.
+// parse XML separately because the HTML tokeniser hides some markup in
+// raw-text elements and does not resolve XML namespaces (ADR-0002)
 func documentKind(name string) string {
 	extension := strings.ToLower(filepath.Ext(name))
 	switch extension {
@@ -273,6 +274,7 @@ func xmlStartViolation(element xml.StartElement) string {
 	return ""
 }
 
+// strip control characters before titles reach terminals through seol list
 func cleanTitle(value string) string {
 	value = strings.Map(func(r rune) rune {
 		if unicode.IsControl(r) {

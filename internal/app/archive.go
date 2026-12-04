@@ -22,7 +22,8 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 	if len(archive.File) > s.cfg.MaxFiles {
 		return 0, 0, uploadError{413, "TOO_MANY_FILES", "Archive contains too many entries."}
 	}
-	// ZIP permits duplicate names, but an upload must resolve to one file per path
+	// ZIP permits duplicate names. Treat duplicate files or file-directory collisions
+	// as invalid uploads before extraction can overwrite a path or fail on a conflict
 	seenFiles := make(map[string]bool)
 	seenDirs := make(map[string]bool)
 	for _, entry := range archive.File {

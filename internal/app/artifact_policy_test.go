@@ -31,6 +31,7 @@ func TestArtifactSubresourcesAreNotBlockedByResourcePolicy(t *testing.T) {
 			t.Fatal(err)
 		}
 		resp.Body.Close()
+		// the sandbox makes the page an opaque origin, so same-origin would block its stylesheet
 		if got := resp.Header.Get("Cross-Origin-Resource-Policy"); got != "cross-origin" {
 			t.Fatalf("%q resource policy = %q, want cross-origin", path, got)
 		}
@@ -133,6 +134,7 @@ func TestChoiceExamplePublishesAndServes(t *testing.T) {
 	if !strings.Contains(body, `type="radio"`) {
 		t.Fatal("served page lost its choice inputs")
 	}
+	// the choice page works without JavaScript and its inputs must stay non-submittable
 	csp := resp.Header.Get("Content-Security-Policy")
 	for _, required := range []string{"sandbox", "form-action 'none'", "frame-ancestors 'none'"} {
 		if !strings.Contains(csp, required) {

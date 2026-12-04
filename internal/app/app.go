@@ -150,7 +150,8 @@ type Server struct {
 	uploadLimiter *uploadRateLimiter
 	uploadSlots   chan struct{}
 	landing       []byte
-	// ADR-0001 explains the lock shared by page and filesystem mutations.
+	// hold across row and directory changes so replacement, deletion, expiry and
+	// cleanup see both changes together (ADR-0001)
 	contentMu sync.Mutex
 }
 
