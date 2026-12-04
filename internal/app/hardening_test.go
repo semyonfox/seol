@@ -201,7 +201,10 @@ func TestCleanupRetriesWhenFileRemovalFails(t *testing.T) {
 	closeTestServer(t, s)
 
 	// An unreclaimable row keeps its flag unset so a later sweep tries again.
-	if _, err := s.db.Exec(`INSERT INTO pages(id,title,status,created_at,updated_at,size_bytes,file_count,content_version,ttl_seconds) VALUES('not-a-valid-page-id','','deleted','','',0,0,1,86400)`); err != nil {
+	if _, err := s.db.Exec(`INSERT INTO pages(id,title,status,created_at,updated_at,size_bytes,file_count,content_version,ttl_seconds) VALUES('not-a-valid-page-id','','active','','',0,0,1,86400)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE pages SET status='deleted' WHERE id='not-a-valid-page-id'`); err != nil {
 		t.Fatal(err)
 	}
 	s.cleanupExpired()
@@ -692,6 +695,11 @@ func TestCleanupLogOmitsPageIDWhenRemovalFails(t *testing.T) {
 	defer web.Close()
 
 	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>secret</h1>"), "")
+	// Reclaim only runs for a dead page. The directory is then made
+	// unwritable so removal fails and the log can be checked.
+	if _, err := s.db.Exec(`UPDATE pages SET status='deleted' WHERE id=?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
 	pagesDir := filepath.Join(s.cfg.DataDir, "pages")
 	if err := os.Chmod(pagesDir, 0o555); err != nil {
 		t.Fatal(err)
@@ -824,5 +832,69 @@ func TestClientRejectsMalformedPageIDs(t *testing.T) {
 
 	if err := DeleteCLI([]string{"../../api/v1/stats"}); err == nil || !strings.Contains(err.Error(), "invalid page ID") {
 		t.Fatalf("error = %v", err)
+	}
+}
+
+func TestPageLifecycleRejectsIllegalTransitions(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	insert := func(id, status string, filesRemoved int) error {
+		_, err := s.db.Exec(`INSERT INTO pages(id,status,created_at,size_bytes,files_removed) VALUES(?,?,'2026-01-01T00:00:00Z',1,?)`, id, status, filesRemoved)
+		return err
+	}
+	update := func(id, set string) error {
+		_, err := s.db.Exec(`UPDATE pages SET `+set+` WHERE id = ?`, id)
+		return err
+	}
+	mustAccept := func(what string, err error) {
+		t.Helper()
+		if err != nil {
+			t.Fatalf("%s rejected: %v", what, err)
+		}
+	}
+	mustReject := func(what string, err error) {
+		t.Helper()
+		if err == nil || !strings.Contains(err.Error(), "page lifecycle") {
+			t.Fatalf("%s accepted, err=%v", what, err)
+		}
+	}
+
+	mustReject("insert expired", insert("born-dead", "expired", 0))
+	mustReject("insert with files removed", insert("born-empty", "active", 1))
+	mustReject("insert unknown status", insert("born-odd", "archived", 0))
+
+	mustAccept("insert active", insert("expires", "active", 0))
+	mustReject("remove a live page's files", update("expires", "files_removed = 1"))
+	mustReject("unknown status", update("expires", "status = 'Active'"))
+	mustAccept("bump content", update("expires", "content_version = 2"))
+	mustReject("roll content back", update("expires", "content_version = 1"))
+	mustAccept("expire", update("expires", "status = 'expired'"))
+	mustReject("revive an expired page", update("expires", "status = 'active'"))
+	mustAccept("reclaim expired files", update("expires", "files_removed = 1"))
+	mustReject("restore removed files", update("expires", "files_removed = 0"))
+	mustAccept("delete an expired page", update("expires", "status = 'deleted'"))
+
+	mustAccept("insert active", insert("deleted", "active", 0))
+	mustAccept("delete", update("deleted", "status = 'deleted'"))
+	mustReject("un-delete", update("deleted", "status = 'active'"))
+	mustReject("expire a deleted page", update("deleted", "status = 'expired'"))
+	mustReject("revive and reclaim at once", update("deleted", "status = 'active', files_removed = 1"))
+}
+
+func TestReclaimLeavesLivePageFiles(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>hello</h1>"), "")
+	s.reclaimPageFiles(p.ID)
+	if _, err := os.Stat(s.versionPath(p.ID, p.ContentVersion)); err != nil {
+		t.Fatalf("reclaim removed a live page's files: %v", err)
 	}
 }

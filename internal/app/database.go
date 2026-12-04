@@ -120,7 +120,43 @@ func migratePages(db *sql.DB) error {
 			}
 		}
 	}
+	// recreated on every start so a changed rule replaces the old one.
+	for _, statement := range pageLifecycleTriggers {
+		if _, err := tx.Exec(statement); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
+}
+
+// pageLifecycleTriggers make the database refuse any write that breaks a
+// page's lifecycle, wherever the write comes from:
+//
+//	insert -> active (files kept)
+//	active -> expired | deleted
+//	expired -> deleted
+//	expired | deleted (files kept) -> files removed
+//
+// a dead page never comes back, removed files never come back, and a live page
+// never loses its files. content_version only moves forward, because the sweep
+// deletes every version directory the row does not point at.
+var pageLifecycleTriggers = []string{
+	`DROP TRIGGER IF EXISTS pages_lifecycle_insert`,
+	`CREATE TRIGGER pages_lifecycle_insert BEFORE INSERT ON pages
+	WHEN NEW.status IS NOT 'active' OR NEW.files_removed IS NOT 0
+	BEGIN SELECT RAISE(ABORT, 'page lifecycle: a page must start active with its files'); END`,
+	`DROP TRIGGER IF EXISTS pages_lifecycle_update`,
+	`CREATE TRIGGER pages_lifecycle_update BEFORE UPDATE ON pages
+	WHEN NOT (
+		(NEW.status IS OLD.status
+			OR (OLD.status = 'active' AND NEW.status IN ('expired', 'deleted'))
+			OR (OLD.status = 'expired' AND NEW.status = 'deleted'))
+		AND NEW.files_removed IN (0, 1)
+		AND NEW.files_removed >= OLD.files_removed
+		AND (NEW.files_removed = 0 OR NEW.status != 'active')
+		AND NEW.content_version >= OLD.content_version
+	)
+	BEGIN SELECT RAISE(ABORT, 'page lifecycle: illegal transition'); END`,
 }
 
 func pageColumnNames(tx *sql.Tx) (map[string]bool, error) {
@@ -210,11 +246,21 @@ func (s *Server) unreclaimedPageIDs() ([]string, error) {
 	return ids, rows.Err()
 }
 
-// reclaimPageFiles removes a page's content and records that it is gone. A
+// reclaimPageFiles removes a dead page's content and records that it is gone. A
 // failure leaves the flag unset so the next sweep retries.
 func (s *Server) reclaimPageFiles(id string) {
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
+	// the files go before the row records it, so the lifecycle trigger alone
+	// would only catch a live page after its content was already deleted. No
+	// page leaves a dead status, so this check holds until the lock drops.
+	var dead bool
+	if err := s.db.QueryRow(`SELECT status != 'active' FROM pages WHERE id = ?`, id).Scan(&dead); err != nil || !dead {
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			slog.Error("read page for reclaim", "page_id", redactedID, "error", redactError(err, id))
+		}
+		return
+	}
 	if err := removePageFiles(s.cfg.DataDir, id); err != nil {
 		slog.Error("clean up page files", "page_id", redactedID, "error", redactError(err, id))
 		return
