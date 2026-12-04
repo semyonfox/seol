@@ -1,0 +1,119 @@
+#!/usr/bin/env bash
+# blocks staged files over the token limit (tokens = bytes / 4)
+# files already over the limit live in token-baseline.txt and may only shrink
+# run with --all to check every tracked file instead of the index (used by CI)
+set -euo pipefail
+
+limit=5000
+root="$(git rev-parse --show-toplevel)"
+baseline_path=".githooks/token-baseline.txt"
+mode="${1:-staged}"
+
+if [ "$mode" = "--all" ]; then
+    show() { cat -- "$root/$1"; }
+    size() { wc -c <"$root/$1"; }
+    list() { git ls-files -z; }
+else
+    show() { git show ":$1"; }
+    size() { git cat-file -s ":$1"; }
+    list() { git diff --cached --name-only -z --diff-filter=ACMR; }
+fi
+
+declare -A allowed=()
+if [ "$mode" = "--all" ] && [ -f "$root/$baseline_path" ]; then
+    baseline_text="$(cat "$root/$baseline_path")"
+else
+    baseline_text="$(git show ":$baseline_path" 2>/dev/null || true)"
+fi
+while read -r tokens path; do
+    case "$tokens" in '' | '#'*) continue ;; esac
+    allowed["$path"]="$tokens"
+done <<<"$baseline_text"
+
+# git reports binary index content as i/-text
+declare -A binary=()
+while IFS= read -r -d '' record; do
+    case "$record" in i/-text*) binary["${record#*$'\t'}"]=1 ;; esac
+done < <(git ls-files --eol -z)
+
+skipped() {
+    case "$1" in
+        # lockfiles
+        package-lock.json | */package-lock.json | go.sum | */go.sum | *.lock | *.lockb | pnpm-lock.yaml | */pnpm-lock.yaml | npm-shrinkwrap.json | */npm-shrinkwrap.json) return 0 ;;
+        # vendored code
+        vendor/* | */vendor/* | third_party/* | */third_party/* | node_modules/* | */node_modules/*) return 0 ;;
+        # codegen by path
+        *.pb.go | *_gen.go | *_generated.* | *.gen.* | *.min.js | *.min.css | *.map | generated/* | */generated/* | dist/* | build/*) return 0 ;;
+    esac
+    [ -n "${binary[$1]:-}" ] && return 0
+    # codegen by marker, using the conventions Go, protobuf and most generators follow
+    show "$1" 2>/dev/null | head -c 2048 | grep -qiE 'code generated .* do not edit|@generated|auto-?generated' && return 0
+    return 1
+}
+
+advice() {
+    case "$1" in
+        *_test.go) echo "split the tests by feature into several _test.go files in the same package, move shared helpers into a helpers_test.go, and move large inputs into testdata/" ;;
+        *.go) echo "split by responsibility into several files in the same package (one type and its methods per file is a good start), and move constants and tables into their own file" ;;
+        *.test.js | *.test.ts | *.spec.js | *.spec.ts) echo "split the suite into one test file per feature, and move fixtures and shared setup into a separate module" ;;
+        *.tsx | *.jsx) echo "put one component per file, move hooks and helpers into their own modules, and move types into a types file" ;;
+        *.ts | *.js | *.mjs | *.cjs) echo "split by responsibility into separate modules, move types into a types file, and move data tables and fixtures out of the code" ;;
+        *.md) echo "split it into separate documents per topic under docs/ and link them from a short index" ;;
+        *.html) echo "move inline styles and scripts into separate .css and .js files, and split repeated sections into separate pages" ;;
+        *.css) echo "split it into one stylesheet per page or component" ;;
+        *.sh | *.bash) echo "move groups of functions into separate files under scripts/ and source them" ;;
+        *.json | *.yaml | *.yml | *.toml) echo "split the config by concern into several files, or move fixture data into testdata/" ;;
+        *.py) echo "split it into a package with one module per responsibility, and move fixtures into separate files" ;;
+        *) echo "split it into smaller files by responsibility" ;;
+    esac
+}
+
+failed=0
+while IFS= read -r -d '' path; do
+    [ "$path" = "$baseline_path" ] && continue
+    skipped "$path" && continue
+    tokens=$(($(size "$path") / 4))
+    ceiling="${allowed[$path]:-$limit}"
+    if [ "$tokens" -gt "$ceiling" ]; then
+        failed=1
+        if [ -n "${allowed[$path]:-}" ]; then
+            echo "error: $path is ~$tokens tokens, up from its baseline of $ceiling (limit $limit)" >&2
+            echo "  files in $baseline_path may only shrink, so keep it at or under $ceiling tokens" >&2
+        else
+            echo "error: $path is ~$tokens tokens, over the $limit token limit (tokens = bytes / 4)" >&2
+        fi
+        echo "  to fix it: $(advice "$path")" >&2
+    elif [ -n "${allowed[$path]:-}" ] && [ "$tokens" -lt "$ceiling" ]; then
+        if [ "$tokens" -le "$limit" ]; then
+            echo "note: $path is now under the limit, remove it from $baseline_path" >&2
+        else
+            echo "note: $path shrank to ~$tokens tokens, lower its entry in $baseline_path to lock that in" >&2
+        fi
+    fi
+done < <(list)
+
+# the baseline may only shrink: no new entries and no raised ceilings
+# the commit that first adds the baseline is the only one allowed to fill it
+if [ "$mode" != "--all" ] && git cat-file -e "HEAD:$baseline_path" 2>/dev/null &&
+    ! git diff --cached --quiet -- "$baseline_path"; then
+    declare -A previous=()
+    while read -r tokens path; do
+        case "$tokens" in '' | '#'*) continue ;; esac
+        previous["$path"]="$tokens"
+    done <<<"$(git show "HEAD:$baseline_path" 2>/dev/null || true)"
+    for path in "${!allowed[@]}"; do
+        if [ -z "${previous[$path]:-}" ]; then
+            failed=1
+            echo "error: $baseline_path gained $path, the baseline may only shrink" >&2
+            echo "  to fix it: $(advice "$path")" >&2
+        elif [ "${allowed[$path]}" -gt "${previous[$path]}" ]; then
+            failed=1
+            echo "error: $baseline_path raised $path from ${previous[$path]} to ${allowed[$path]}, the baseline may only shrink" >&2
+        fi
+    done
+fi
+
+if [ "$failed" -ne 0 ]; then
+    echo "token size check failed, see the messages above" >&2
+    exit 1
+fi
