@@ -191,7 +191,8 @@ func updateClientPageState(change func(*clientPageState)) error {
 	if err != nil {
 		return err
 	}
-	unlock, err := lockFile(path + ".lock")
+	// not .lock, which older clients unlink when it looks stale
+	unlock, err := lockFile(path + ".flock")
 	if err != nil {
 		return err
 	}
@@ -208,29 +209,32 @@ func updateClientPageState(change func(*clientPageState)) error {
 	return writePrivateFile(path, append(data, '\n'))
 }
 
+var errFileLocked = errors.New("file is locked")
+
+// the OS drops the lock when its holder exits. never remove the file, or a later writer locks a fresh one beside the holder
 func lockFile(path string) (func(), error) {
-	const staleLock = 30 * time.Second
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		return nil, err
+	}
+	file, err := os.OpenFile(path, os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
 		return nil, err
 	}
 	deadline := time.Now().Add(10 * time.Second)
 	for {
-		file, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+		err := tryLockFile(file)
 		if err == nil {
-			file.Close()
-			return func() { _ = os.Remove(path) }, nil
+			return func() { _ = file.Close() }, nil
 		}
-		if !errors.Is(err, fs.ErrExist) {
-			return nil, err
-		}
-		if info, statErr := os.Stat(path); statErr == nil && time.Since(info.ModTime()) > staleLock {
-			_ = os.Remove(path)
+		if errors.Is(err, errFileLocked) && time.Now().Before(deadline) {
+			time.Sleep(20 * time.Millisecond)
 			continue
 		}
-		if time.Now().After(deadline) {
-			return nil, fmt.Errorf("another seol process is holding %s", path)
+		_ = file.Close()
+		if errors.Is(err, errFileLocked) {
+			err = fmt.Errorf("another seol process is holding %s", path)
 		}
-		time.Sleep(20 * time.Millisecond)
+		return nil, err
 	}
 }
 
