@@ -14,7 +14,7 @@
 3 internal/app/artifact_policy_test.go
 9 internal/app/cli.go
 1 internal/app/cli_test.go
-10 internal/app/clientstate.go
+12 internal/app/clientstate.go
 23 internal/app/database.go
 3 internal/app/expiry.go
 4 internal/app/htmlpolicy.go
