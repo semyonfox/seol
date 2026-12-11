@@ -10,3 +10,6 @@ var IconSVG []byte
 
 //go:embed landing.js
 var LandingJS []byte
+
+//go:embed markdown.css
+var MarkdownCSS string

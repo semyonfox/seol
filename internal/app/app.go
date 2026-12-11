@@ -146,6 +146,7 @@ type Server struct {
 	cfg           Config
 	db            *sql.DB
 	servedPage    *sql.Stmt
+	pageCache     pageMetaCache
 	httpServer    *http.Server
 	uploadLimiter *uploadRateLimiter
 	uploadSlots   chan struct{}

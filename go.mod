@@ -1,18 +1,22 @@
 module github.com/semyonfox/seol
 
-go 1.26.0
+go 1.27.0
 
-// 1.26.11 fixes GO-2026-6859, an HTTP/1 server crash through MaxBytesReader,
-// which every upload uses.
-toolchain go1.26.11
+// 1.27.5 includes the GO-2026-6859 HTTP/1 MaxBytesReader fix and latest
+// compiler/runtime improvements for every upload and render.
+toolchain go1.27.5
 
 require (
+	github.com/alecthomas/chroma/v2 v2.27.0
+	github.com/yuin/goldmark v1.8.7
+	github.com/zkrebbekx/go-mermaid v0.1.6
 	golang.org/x/net v0.63.0
 	golang.org/x/sys v0.50.0
 	modernc.org/sqlite v1.64.0
 )
 
 require (
+	github.com/dlclark/regexp2/v2 v2.2.1 // indirect
 	github.com/dustin/go-humanize v1.1.0 // indirect
 	github.com/google/uuid v1.6.0 // indirect
 	github.com/mattn/go-isatty v0.0.24 // indirect

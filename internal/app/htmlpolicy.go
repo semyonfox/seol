@@ -8,7 +8,9 @@ import (
 	"mime"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
+	"sync"
 	"unicode"
 
 	"golang.org/x/net/html"
@@ -33,49 +35,143 @@ var allowedInputTypes = map[string]bool{
 	"range":    true,
 }
 
+type treeDocFile struct {
+	path    string
+	kind    string
+	isIndex bool
+}
+
 func validatePassiveHTMLTree(root string) error {
-	return filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
+	_, err := validatePassiveHTMLTreeWithTitle(root, "")
+	return err
+}
+
+func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
+	var docs []treeDocFile
+	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
 			return walkErr
 		}
 		if entry.IsDir() {
 			return nil
 		}
-		var reason string
-		var err error
-		switch documentKind(entry.Name()) {
-		case "":
+		kind := documentKind(entry.Name())
+		if kind == "" {
 			return nil
-		case "html":
-			reason, err = passiveHTMLViolation(path)
-		default:
-			reason, err = passiveXMLViolation(path)
 		}
-		if err != nil {
-			return err
-		}
-		if reason != "" {
-			relative, _ := filepath.Rel(root, path)
-			return uploadError{400, "ACTIVE_HTML", fmt.Sprintf("%s contains %s; Seol accepts contained HTML only.", filepath.ToSlash(relative), reason)}
-		}
+		docs = append(docs, treeDocFile{
+			path:    path,
+			kind:    kind,
+			isIndex: indexPath != "" && path == indexPath,
+		})
 		return nil
 	})
-}
-
-func passiveHTMLViolation(path string) (string, error) {
-	file, err := os.Open(path)
 	if err != nil {
 		return "", err
 	}
+	if len(docs) == 0 {
+		return "", nil
+	}
+	if len(docs) == 1 {
+		return validateTreeDoc(root, docs[0])
+	}
+	type docResult struct {
+		title string
+		err   error
+	}
+	results := make([]docResult, len(docs))
+	workers := min(len(docs), runtime.GOMAXPROCS(0))
+	jobs := make(chan int, len(docs))
+	for i := range docs {
+		jobs <- i
+	}
+	close(jobs)
+	var wg sync.WaitGroup
+	wg.Add(workers)
+	for range workers {
+		go func() {
+			defer wg.Done()
+			for i := range jobs {
+				title, err := validateTreeDoc(root, docs[i])
+				results[i] = docResult{title: title, err: err}
+			}
+		}()
+	}
+	wg.Wait()
+	var indexTitle string
+	for i, res := range results {
+		if res.err != nil {
+			return "", res.err
+		}
+		if docs[i].isIndex {
+			indexTitle = res.title
+		}
+	}
+	return indexTitle, nil
+}
+
+func validateTreeDoc(root string, doc treeDocFile) (string, error) {
+	var reason, title string
+	var err error
+	if doc.kind == "html" {
+		reason, title, err = passiveHTMLViolationAndTitle(doc.path, doc.isIndex)
+	} else {
+		reason, err = passiveXMLViolation(doc.path)
+	}
+	if err != nil {
+		return "", err
+	}
+	if reason != "" {
+		relative, _ := filepath.Rel(root, doc.path)
+		return "", uploadError{400, "ACTIVE_HTML", fmt.Sprintf("%s contains %s; Seol accepts contained HTML only.", filepath.ToSlash(relative), reason)}
+	}
+	return title, nil
+}
+
+func passiveHTMLViolation(path string) (string, error) {
+	reason, _, err := passiveHTMLViolationAndTitle(path, false)
+	return reason, err
+}
+
+func passiveHTMLViolationAndTitle(path string, wantTitle bool) (string, string, error) {
+	file, err := os.Open(path)
+	if err != nil {
+		return "", "", err
+	}
 	defer file.Close()
-	tokenizer := html.NewTokenizer(file)
+	return passiveHTMLViolationReader(file, wantTitle)
+}
+
+func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, error) {
+	tokenizer := html.NewTokenizer(r)
+	inTitle := false
+	gotTitle := !wantTitle
+	var titleBuf strings.Builder
 	for {
 		tokenType := tokenizer.Next()
 		if tokenType == html.ErrorToken {
 			if errors.Is(tokenizer.Err(), io.EOF) {
-				return "", nil
+				return "", cleanTitle(titleBuf.String()), nil
 			}
-			return "", tokenizer.Err()
+			return "", "", tokenizer.Err()
+		}
+		if !gotTitle {
+			switch tokenType {
+			case html.EndTagToken:
+				if inTitle {
+					rawEnd, _ := tokenizer.TagName()
+					if string(rawEnd) == "title" {
+						inTitle = false
+						gotTitle = true
+					}
+				}
+				continue
+			case html.TextToken:
+				if inTitle && titleBuf.Len() < 512 {
+					titleBuf.Write(tokenizer.Text())
+				}
+				continue
+			}
 		}
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
@@ -83,8 +179,11 @@ func passiveHTMLViolation(path string) (string, error) {
 		// TagName and TagAttr normalise names and values without allocating strings per tag
 		rawTag, moreAttr := tokenizer.TagName()
 		tag := string(rawTag)
+		if !gotTitle && tag == "title" && tokenType == html.StartTagToken {
+			inTitle = true
+		}
 		if activeHTMLTags[tag] {
-			return "<" + tag + ">", nil
+			return "<" + tag + ">", "", nil
 		}
 		metaRefresh := false
 		inputType := ""
@@ -109,30 +208,30 @@ func passiveHTMLViolation(path string) (string, error) {
 				externalScript = true
 			}
 			if (name == "href" || name == "src" || name == "xlink:href" || name == "action" || name == "formaction") && strings.HasPrefix(value, "javascript:") {
-				return "a javascript: URL", nil
+				return "a javascript: URL", "", nil
 			}
 			if name == "action" || name == "formaction" {
-				return name + " submission target", nil
+				return name + " submission target", "", nil
 			}
 			if tag == "meta" && name == "http-equiv" && value == "refresh" {
 				metaRefresh = true
 			}
 		}
 		if metaRefresh {
-			return "a meta refresh", nil
+			return "a meta refresh", "", nil
 		}
 		if tag == "input" && !allowedInputTypes[inputType] {
 			if inputType == "" {
 				inputType = "text"
 			}
-			return fmt.Sprintf("<input type=%q>", inputType), nil
+			return fmt.Sprintf("<input type=%q>", inputType), "", nil
 		}
 		if tag == "script" {
 			if externalScript {
-				return "an external <script src>", nil
+				return "an external <script src>", "", nil
 			}
 			if !classicScriptType(scriptType) {
-				return fmt.Sprintf("<script type=%q>", scriptType), nil
+				return fmt.Sprintf("<script type=%q>", scriptType), "", nil
 			}
 		}
 	}

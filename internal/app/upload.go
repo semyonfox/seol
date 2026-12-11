@@ -129,6 +129,7 @@ func (s *Server) replacePage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not record replacement.")
 		return
 	}
+	s.pageCache.delete(id)
 	_ = os.RemoveAll(s.versionPath(id, current.ContentVersion))
 	writeJSON(w, http.StatusOK, updated)
 }
@@ -225,12 +226,13 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 	if info, err := os.Lstat(index); err != nil || !info.Mode().IsRegular() {
 		return upload, uploadError{400, "INDEX_REQUIRED", "Archive must contain an index.html file at its root."}
 	}
-	if err := validatePassiveHTMLTree(upload.dir); err != nil {
+	extractedTitle, err := validatePassiveHTMLTreeWithTitle(upload.dir, index)
+	if err != nil {
 		return upload, err
 	}
 	upload.title = formTitle
 	if upload.title == "" {
-		upload.title = extractHTMLTitle(index)
+		upload.title = extractedTitle
 	}
 	return upload, nil
 }

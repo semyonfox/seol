@@ -129,6 +129,7 @@ func (s *Server) deletePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	s.pageCache.delete(id)
 	s.reclaimPageFiles(id)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -165,6 +166,7 @@ func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not update expiry.")
 		return
 	}
+	s.pageCache.delete(id)
 	writeJSON(w, http.StatusOK, updated)
 }
 
@@ -199,18 +201,16 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		writeNotFoundPage(w)
 		return
 	}
-	var status string
-	var expires sql.NullString
-	var version int
-	if err := s.servedPage.QueryRowContext(r.Context(), id).Scan(&status, &expires, &version); err != nil {
+	meta, err := s.lookupServedPage(r.Context(), id)
+	if err != nil {
 		writeNotFoundPage(w)
 		return
 	}
-	if status != "active" {
+	if meta.status != "active" {
 		writeGonePage(w)
 		return
 	}
-	if expires.Valid && isExpired(expires.String) {
+	if meta.expires.Valid && isExpired(meta.expires.String) {
 		if expireHookForTest != nil {
 			expireHookForTest()
 		}
@@ -218,12 +218,13 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 			writeGonePage(w)
 			return
 		}
-		err := s.servedPage.QueryRowContext(r.Context(), id).Scan(&status, &expires, &version)
-		if err != nil || status != "active" || (expires.Valid && isExpired(expires.String)) {
+		meta, err = s.refreshServedPage(r.Context(), id)
+		if err != nil || meta.status != "active" || (meta.expires.Valid && isExpired(meta.expires.String)) {
 			writeGonePage(w)
 			return
 		}
 	}
+	version := meta.version
 	requestPath := r.PathValue("path")
 	clean := filepath.Clean(filepath.FromSlash(requestPath))
 	if clean == "." {
@@ -264,6 +265,15 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", contentType)
 	setArtifactContentPolicy(w, contentType)
+	compressible := info.Size() >= minGzipBytes && isCompressibleType(contentType)
+	if compressible {
+		w.Header().Add("Vary", "Accept-Encoding")
+		if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			gzETag := fmt.Sprintf(`"v%d-%x-%x-gz"`, version, info.Size(), info.ModTime().UnixNano())
+			serveGzipFile(w, r, file, gzETag)
+			return
+		}
+	}
 	http.ServeContent(w, r, path, time.Time{}, file)
 }
 

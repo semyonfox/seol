@@ -130,6 +130,12 @@ guarantees.
 # A self-contained file
 seol publish report.html
 
+# A Markdown document (compiled locally to zero-JS passive HTML with syntax highlighting & Mermaid SVGs)
+seol publish notes.md
+
+# Render Markdown locally without uploading
+seol render notes.md -o notes.html
+
 # A complete site; the CLI creates the ZIP automatically
 seol publish --title "Benchmark" --expires 7d ./report-site
 

@@ -118,7 +118,7 @@ func uploadCommand(method, id string, args []string) error {
 		return err
 	}
 	if flags.NArg() != 1 {
-		return errors.New("provide one HTML file, ZIP archive, or directory")
+		return errors.New("provide one HTML file, Markdown file, ZIP archive, or directory")
 	}
 	pagesEndpoint, err := flags.endpoint("/api/v1/pages")
 	if err != nil {
@@ -210,7 +210,24 @@ func uploadCommand(method, id string, args []string) error {
 
 // uploadBody builds the multipart request once, so a retry can resend it.
 func uploadBody(source string, fields map[string]string) ([]byte, string, error) {
-	path, skipped, cleanup, err := uploadPath(source)
+	info, err := os.Stat(source)
+	if err != nil {
+		return nil, "", err
+	}
+	var path string
+	var inMemory []byte
+	var uploadName string
+	var skipped int
+	var cleanup func()
+	if !info.IsDir() && isMarkdownPath(source) {
+		path, inMemory, uploadName, cleanup, err = prepareMarkdownUpload(source, fields["title"])
+	} else {
+		path, skipped, cleanup, err = uploadPath(source)
+		uploadName = filepath.Base(source)
+		if path != source {
+			uploadName += ".zip"
+		}
+	}
 	if err != nil {
 		return nil, "", err
 	}
@@ -218,23 +235,25 @@ func uploadBody(source string, fields map[string]string) ([]byte, string, error)
 	if skipped > 0 {
 		fmt.Fprintf(os.Stderr, "Skipped %d hidden file(s) or folder(s) whose names start with a dot.\n", skipped)
 	}
-	file, err := os.Open(path)
-	if err != nil {
-		return nil, "", err
-	}
-	defer file.Close()
 	var body bytes.Buffer
 	writer := multipart.NewWriter(&body)
-	uploadName := filepath.Base(source)
-	if path != source {
-		uploadName += ".zip"
-	}
 	part, err := writer.CreateFormFile("file", uploadName)
 	if err != nil {
 		return nil, "", err
 	}
-	if _, err = io.Copy(part, file); err != nil {
-		return nil, "", err
+	if inMemory != nil {
+		if _, err = part.Write(inMemory); err != nil {
+			return nil, "", err
+		}
+	} else {
+		file, err := os.Open(path)
+		if err != nil {
+			return nil, "", err
+		}
+		defer file.Close()
+		if _, err = io.Copy(part, file); err != nil {
+			return nil, "", err
+		}
 	}
 	for name, value := range fields {
 		if value != "" {

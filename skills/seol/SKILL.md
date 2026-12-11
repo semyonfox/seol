@@ -1,6 +1,6 @@
 ---
 name: seol
-description: Publish HTML files, ZIP archives, or static-site directories to temporary public URLs with Seol. Use when asked to host, publish, upload, deploy, or share generated reports, dashboards, diagrams, documentation, demos, webpages, or other static artifacts.
+description: Publish HTML files, Markdown files, ZIP archives, or static-site directories to temporary public URLs with Seol. Use when asked to host, publish, upload, deploy, or share generated reports, notes, dashboards, diagrams, documentation, demos, webpages, or other static artifacts.
 ---
 
 # Seol
@@ -8,7 +8,7 @@ description: Publish HTML files, ZIP archives, or static-site directories to tem
 Publish only when requested; this is an external side effect.
 
 1. Require `seol` on `PATH`.
-2. Accept one `.html`/`.htm` file, or a directory/ZIP with root `index.html`.
+2. Accept one `.md`/`.markdown` file, one `.html`/`.htm` file, or a directory/ZIP with root `index.html`. Markdown files compile locally to 100% passive, zero-JS dark-mode HTML with compile-time syntax highlighting, pre-rendered Mermaid SVGs, and automatic bundling of local relative images.
 3. For framework source, inspect its scripts/docs; when useful, run its existing
    production build and upload the static output (`dist/`, `build/`, etc.). Never
    invent an unknown build command.
@@ -19,6 +19,8 @@ Publish only when requested; this is an external side effect.
 ```bash
 seol publish --quiet PATH
 # Optional: --expires 7d --title "Title"
+# Local Markdown-to-HTML preview without uploading:
+seol render notes.md -o notes.html
 ```
 
 Omit `--expires` for the one-day default unless the user requests another

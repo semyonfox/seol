@@ -28,6 +28,8 @@ func run() error {
 			return nil
 		case "publish", "upload":
 			return app.UploadCLI(args[1:])
+		case "render":
+			return app.RenderCLI(args[1:])
 		case "replace":
 			return app.ReplaceCLI(args[1:])
 		case "list":
@@ -46,7 +48,7 @@ func run() error {
 			return app.ExpiryCLI(args[1:])
 		case "serve":
 		default:
-			return errors.New("usage: seol [serve|configure|publish|history|list|stats|info|replace|expiry|delete]")
+			return errors.New("usage: seol [serve|configure|publish|render|history|list|stats|info|replace|expiry|delete]")
 		}
 	}
 
