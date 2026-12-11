@@ -61,9 +61,9 @@ body {
 }
 
 header.doc-header {
-  padding-bottom: 2rem;
+  padding-bottom: 1.75rem;
   border-bottom: 1px solid var(--border);
-  margin-bottom: 2.5rem;
+  margin-bottom: 2rem;
 }
 
 .eyebrow {
@@ -143,8 +143,8 @@ summary:focus-visible {
 }
 
 main h2 {
-  margin: 3.5rem 0 0.75rem;
-  padding-top: 2rem;
+  margin: 2.75rem 0 0.75rem;
+  padding-top: 1.75rem;
   border-top: 1px solid var(--border);
   font-size: clamp(1.375rem, 1.15rem + 0.9vw, 1.75rem);
   font-weight: 650;
@@ -209,6 +209,11 @@ li:last-child {
 
 li > p {
   margin-bottom: 0.45rem;
+}
+
+ul:has(> li > input[type="checkbox"]) {
+  list-style: none;
+  padding-left: 1.5rem;
 }
 
 li > input[type="checkbox"] {
@@ -327,17 +332,24 @@ pre code {
 }
 
 figure.diagram {
-  margin: 2rem 0 2.25rem;
+  margin: 1.75rem 0 2rem;
   max-width: var(--wide);
-}
-
-figure.diagram svg {
-  width: 100%;
-  height: auto;
-  display: block;
   background: var(--surface);
   border: 1px solid var(--border);
   border-radius: var(--radius);
+  padding: 1.5rem 2.5rem;
+  overflow-x: auto;
+  display: flex;
+  justify-content: center;
+  -webkit-overflow-scrolling: touch;
+}
+
+figure.diagram svg {
+  max-width: 100%;
+  width: auto;
+  height: auto;
+  display: block;
+  overflow: visible;
 }
 
 img {
@@ -359,16 +371,20 @@ img {
 table {
   width: 100%;
   border-collapse: collapse;
+  text-align: left;
   font-size: 0.94rem;
   line-height: 1.52;
   font-variant-numeric: tabular-nums;
 }
 
 th, td {
-  text-align: left;
-  padding: 0.9rem 1rem 0.9rem 0;
+  padding: 0.85rem 1.25rem 0.85rem 0;
   border-bottom: 1px solid var(--border);
   vertical-align: top;
+}
+
+td code {
+  white-space: nowrap;
 }
 
 th:last-child, td:last-child {
@@ -445,11 +461,15 @@ details > :last-child {
 }
 
 .footnotes {
-  margin-top: 4rem;
+  margin-top: 3.5rem;
   padding-top: 1.5rem;
   border-top: 1px solid var(--border);
   color: var(--text-muted);
   font-size: 0.875rem;
+}
+
+.footnotes > hr {
+  display: none;
 }
 
 .hl-c, .hl-ch, .hl-cm, .hl-c1, .hl-cs, .hl-cp, .hl-cpf { color: rgba(255, 255, 255, 0.48); font-style: italic; }
