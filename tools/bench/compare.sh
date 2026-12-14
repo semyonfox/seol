@@ -1,9 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Compare two seol benchmark JSON files produced by tools/bench/run.sh.
-# Usage: tools/bench/compare.sh <baseline.json> <candidate.json> [--threshold PCT] [--fail-on-regression]
-
 THRESHOLD="5.0"
 FAIL_ON_REGRESSION="0"
 POSITIONAL=()

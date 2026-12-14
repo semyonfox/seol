@@ -1,12 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# Unified dev-only benchmark harness for seol.
-# Wraps internal/app/perf_bench_test.go plus end-to-end HTTP upload/serve/render
-# latency, transfer sizes, startup time, CPU time, and memory.
-# Outputs standard JSON:
-#   {commit, branch, dirty, variant, tag, timestamp, host: {...}, scenarios: {name: {metric: value}}}
-
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_ROOT="$(cd "$SCRIPT_DIR/../.." && pwd)"
 
@@ -141,7 +135,6 @@ startup_iters = int(startup_iters_str)
 
 scenarios = {}
 
-# 1. Parse Go microbenchmarks (median across -count runs, plus min_ns_per_op)
 bench_samples = {}
 bench_re = re.compile(r'^(Benchmark\S+?)(?:-\d+)?\s+\d+\s+(.*)$')
 with open(gobench_path, 'r', encoding='utf-8') as f:
@@ -170,7 +163,6 @@ for name, metrics in sorted(bench_samples.items()):
             entry['min_ns_per_op'] = round(min(v), 2)
     scenarios[f'go_bench/{name}'] = entry
 
-# 2. Binary size
 scenarios['binary/size'] = {
     'bytes': os.path.getsize(bin_path),
 }
@@ -323,7 +315,6 @@ def child_cpu_ms():
 
 token = 't' * 32
 
-# 3. Cold-start latency
 startup_times = []
 for i in range(startup_iters):
     d = os.path.join(tmp_dir, f'startup-{i}')
@@ -335,7 +326,6 @@ for i in range(startup_iters):
 
 scenarios['server/startup'] = timing_stats(startup_times)
 
-# 4. Live E2E server scenarios + memory
 e2e_data_dir = os.path.join(tmp_dir, 'e2e-data')
 os.makedirs(e2e_data_dir, exist_ok=True)
 port = free_port()
@@ -345,7 +335,6 @@ proc, _ = start_server(e2e_data_dir, port, token)
 try:
     idle_rss_kb, _ = read_proc_mem_kb(proc.pid)
 
-    # Landing page raw & gzip
     for label, enc in [('landing_raw', 'identity'), ('landing_gzip', 'gzip')]:
         latencies = []
         wire_bytes = 0
@@ -356,7 +345,6 @@ try:
             wire_bytes = len(body)
         scenarios[f'e2e/{label}'] = timing_stats(latencies, {'wire_bytes': wire_bytes})
 
-    # Upload 50KB HTML
     html_50kb = make_html(50)
     mp_html, ct_html = make_multipart('report.html', html_50kb, 'text/html')
     upload_html_ms = []
@@ -376,7 +364,6 @@ try:
         upload_html_ms, {'payload_bytes': len(html_50kb)}
     )
 
-    # Upload 20-file ZIP
     zip_20 = make_zip(20)
     mp_zip, ct_zip = make_multipart('site.zip', zip_20, 'application/zip')
     upload_zip_ms = []
@@ -394,7 +381,6 @@ try:
         upload_zip_ms, {'payload_bytes': len(zip_20)}
     )
 
-    # Serve 50KB HTML raw & gzip
     for label, enc in [('serve_html_raw', 'identity'), ('serve_html_gzip', 'gzip')]:
         latencies = []
         wire_bytes = 0
@@ -409,7 +395,6 @@ try:
             wire_bytes = len(body)
         scenarios[f'e2e/{label}'] = timing_stats(latencies, {'wire_bytes': wire_bytes})
 
-    # CLI Markdown render + upload + serve (also tracks load-independent CPU time)
     md_path = os.path.join(tmp_dir, 'sample.md')
     out_html_path = os.path.join(tmp_dir, 'rendered.html')
     md_content = (
