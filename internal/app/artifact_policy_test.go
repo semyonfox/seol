@@ -231,3 +231,43 @@ func TestRejectsActiveMarkupOutsideHTML(t *testing.T) {
 		t.Fatal("xml response missing content security policy")
 	}
 }
+
+func TestPassiveHTMLPrescreenEdgeCases(t *testing.T) {
+	disallowed := []string{
+		`<a HREF="JavaScript:x">`,
+		`<a href=" javascript:x">`,
+		`<div ACTION=x>`,
+		`<button FormAction="/x">`,
+		`<a href="&#106;avascript:x">`,
+		`<a href="javascript&colon;x">`,
+		`<svg><a xlink:href="javascript:x"></a></svg>`,
+		`<img src=JAVASCRIPT:x>`,
+		`<p><a href='javascript:x'>`,
+		`<FORM>`,
+		`<Script src=x></script>`,
+		`<META http-equiv=REFRESH content=1>`,
+		`<INPUT>`,
+		`<iframe>`,
+		`<a/href="javascript:x">`,
+		"<a\thref=javascript:x>",
+		`<x-y action=1>`,
+	}
+	for _, doc := range disallowed {
+		reason, _, err := passiveHTMLViolationReader(strings.NewReader(doc), true)
+		if err != nil || reason == "" {
+			t.Errorf("not rejected: %s (%v)", doc, err)
+		}
+	}
+	allowed := []string{
+		`<a href="details.html#row">x</a>`,
+		`<p class=javascript>`,
+		`<input type=checkbox>`,
+		`<title>Report</title><td data-x="actions">ok</td>`,
+	}
+	for _, doc := range allowed {
+		reason, _, err := passiveHTMLViolationReader(strings.NewReader(doc), true)
+		if err != nil || reason != "" {
+			t.Errorf("wrongly rejected: %s (%q, %v)", doc, reason, err)
+		}
+	}
+}

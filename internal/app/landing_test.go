@@ -1,7 +1,10 @@
 package app
 
 import (
+	"bytes"
+	"compress/gzip"
 	"context"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -74,6 +77,38 @@ func TestLandingCommandsAndDisabledTelemetry(t *testing.T) {
 	s.httpServer.Handler.ServeHTTP(script, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/landing.js", nil))
 	if script.Code != http.StatusOK || !strings.HasPrefix(script.Header().Get("Content-Type"), "application/javascript") {
 		t.Fatalf("landing script response = %d %s", script.Code, script.Header().Get("Content-Type"))
+	}
+}
+
+func TestLandingResponsesCompressWhenAccepted(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.example.test", UploadToken: "private-fixture-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	for _, path := range []string{"/", "/landing.js"} {
+		get := func(encoding string) *httptest.ResponseRecorder {
+			request := httptest.NewRequestWithContext(context.Background(), http.MethodGet, path, nil)
+			request.Header.Set("Accept-Encoding", encoding)
+			response := httptest.NewRecorder()
+			s.httpServer.Handler.ServeHTTP(response, request)
+			return response
+		}
+		raw, compressed := get("identity"), get("br, gzip")
+		if raw.Header().Get("Content-Encoding") != "" || compressed.Header().Get("Content-Encoding") != "gzip" {
+			t.Fatalf("%s encodings = %q, %q", path, raw.Header().Get("Content-Encoding"), compressed.Header().Get("Content-Encoding"))
+		}
+		if !strings.Contains(compressed.Header().Get("Vary"), "Accept-Encoding") {
+			t.Fatalf("%s missing Vary", path)
+		}
+		reader, err := gzip.NewReader(compressed.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		decoded, err := io.ReadAll(reader)
+		if err != nil || !bytes.Equal(decoded, raw.Body.Bytes()) {
+			t.Fatalf("%s gzip body does not match the raw body", path)
+		}
 	}
 }
 

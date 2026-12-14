@@ -6,8 +6,6 @@ import (
 	"html/template"
 	"net/http"
 	"net/url"
-
-	"github.com/semyonfox/seol/assets"
 )
 
 var landingPageTemplate = template.Must(template.New("landing").Parse(`<!doctype html>
@@ -230,13 +228,13 @@ func landingCSP(cfg Config) string {
 	return "default-src 'none'; script-src 'self'; style-src 'unsafe-inline'; img-src 'self'; connect-src " + connect + "; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
 }
 
-func (s *Server) landingPage(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) landingPage(w http.ResponseWriter, r *http.Request) {
 	// allow indexing of the landing page while uploads keep noindex
 	w.Header().Del("X-Robots-Tag")
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", landingCSP(s.cfg))
+	w.Header().Set("Content-Security-Policy", s.landingCSP)
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = w.Write(s.landing)
+	s.landing.write(w, r)
 }
 
 func serveBrandAsset(data []byte) http.HandlerFunc {
@@ -247,8 +245,8 @@ func serveBrandAsset(data []byte) http.HandlerFunc {
 	}
 }
 
-func serveLandingScript(w http.ResponseWriter, _ *http.Request) {
+func (s *Server) landingScript(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/javascript; charset=utf-8")
 	w.Header().Set("Cache-Control", "public, max-age=300")
-	_, _ = w.Write(assets.LandingJS)
+	s.landingJS.write(w, r)
 }

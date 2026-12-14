@@ -217,11 +217,41 @@ func renderMermaid(src string, seq int) ([]byte, error) {
 }
 
 func containsDisallowedSVG(svg []byte) bool {
-	if !bytes.ContainsAny(svg, "sSjJ") {
+	return containsFoldASCII(svg, "<script") || containsFoldASCII(svg, "javascript:")
+}
+
+func containsFoldASCII(haystack []byte, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 || len(haystack) < n {
 		return false
 	}
-	lower := bytes.ToLower(svg)
-	return bytes.Contains(lower, []byte("<script")) || bytes.Contains(lower, []byte("javascript:"))
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
 }
 
 func scopeSVGIDs(svg []byte, prefix string) []byte {

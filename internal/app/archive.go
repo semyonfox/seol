@@ -24,7 +24,7 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 	}
 	// ZIP permits duplicate names. Treat duplicate files or file-directory collisions
 	// as invalid uploads before extraction can overwrite a path or fail on a conflict
-	seenFiles := make(map[string]bool)
+	seenFiles := make(map[string]bool, len(archive.File))
 	seenDirs := make(map[string]bool)
 	for _, entry := range archive.File {
 		clean, err := safeEntryPath(entry.Name)
@@ -55,8 +55,12 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 		if entry.UncompressedSize64 > uint64(s.cfg.MaxExtracted) || total+int64(entry.UncompressedSize64) > s.cfg.MaxExtracted {
 			return 0, 0, uploadError{413, "EXTRACTED_TOO_LARGE", "Extracted content exceeds the configured limit."}
 		}
-		if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
-			return 0, 0, err
+		parent := filepath.Dir(clean)
+		if parent != "." && !seenDirs[parent] {
+			if err := os.MkdirAll(filepath.Dir(target), 0o750); err != nil {
+				return 0, 0, err
+			}
+			markDirs(seenDirs, parent)
 		}
 		source, err := entry.Open()
 		if err != nil {
@@ -68,7 +72,6 @@ func (s *Server) extractZIP(archive *zip.Reader, destination string) (int64, int
 			return 0, 0, archiveCopyError(err)
 		}
 		seenFiles[clean] = true
-		markDirs(seenDirs, filepath.Dir(clean))
 		total += size
 	}
 	return total, files, nil

@@ -2,3 +2,5 @@
 /data/
 /seol
 /dist/
+tools/bench/*.json
+tools/bench/results/

@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -155,6 +156,7 @@ var pageIndexes = []string{
 	`CREATE INDEX IF NOT EXISTS idx_pages_active_created ON pages(created_at DESC) WHERE status = 'active'`,
 	`CREATE INDEX IF NOT EXISTS idx_pages_active_expires ON pages(expires_at) WHERE status = 'active' AND expires_at IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_pages_unreclaimed ON pages(id) WHERE status IN ('expired', 'deleted') AND files_removed = 0`,
+	`CREATE INDEX IF NOT EXISTS idx_pages_active_versions ON pages(id, content_version) WHERE status = 'active'`,
 }
 
 func pageColumnNames(tx *sql.Tx) (map[string]bool, error) {
@@ -208,7 +210,7 @@ func (s *Server) cleanupLoop(ctx context.Context) {
 
 func (s *Server) cleanupExpired() {
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := s.db.Exec(`UPDATE pages SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`, now)
+	res, err := s.expireDue.Exec(now)
 	if err != nil {
 		slog.Error("expire pages", "error", err)
 		return
@@ -224,13 +226,18 @@ func (s *Server) cleanupExpired() {
 	for _, id := range ids {
 		s.reclaimPageFiles(id)
 	}
-	s.sweepStaging()
-	s.sweepOrphanedPages()
+	entries, err := os.ReadDir(s.pagesDir)
+	if err != nil {
+		slog.Error("read pages directory", "error", err)
+		return
+	}
+	s.sweepStagingEntries(s.pagesDir, entries)
+	s.sweepOrphanedEntries(s.pagesDir, entries)
 }
 
 // skip reclaimed rows so the sweep does not revisit all past uploads
 func (s *Server) unreclaimedPageIDs() ([]string, error) {
-	rows, err := s.db.Query(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
+	rows, err := s.unreclaimed.Query()
 	if err != nil {
 		return nil, err
 	}
@@ -284,19 +291,29 @@ func (s *Server) expireIfDue(id string) bool {
 	return true
 }
 
+func versionDirName(version int) string {
+	if version == 1 {
+		return "v1"
+	}
+	return "v" + strconv.Itoa(version)
+}
+
 func (s *Server) versionPath(id string, version int) string {
-	return filepath.Join(s.cfg.DataDir, "pages", id, fmt.Sprintf("v%d", version))
+	return filepath.Join(s.pagesDir, id, versionDirName(version))
 }
 
 // a crash before recording a new version can leave it on disk. Sweep
 // unreferenced versions so they cannot obstruct later replacements (ADR-0001)
 func (s *Server) sweepOrphanedPages() {
-	root := filepath.Join(s.cfg.DataDir, "pages")
-	entries, err := os.ReadDir(root)
+	entries, err := os.ReadDir(s.pagesDir)
 	if err != nil {
 		slog.Error("read pages directory", "error", err)
 		return
 	}
+	s.sweepOrphanedEntries(s.pagesDir, entries)
+}
+
+func (s *Server) sweepOrphanedEntries(root string, entries []os.DirEntry) {
 	activeVersions, err := s.activePageVersions()
 	if err != nil {
 		slog.Error("list active page versions", "error", err)
@@ -315,7 +332,7 @@ func (s *Server) sweepOrphanedPages() {
 }
 
 func (s *Server) activePageVersions() (map[string]int, error) {
-	rows, err := s.db.Query(`SELECT id, content_version FROM pages WHERE status = 'active'`)
+	rows, err := s.activeVersions.Query()
 	if err != nil {
 		return nil, err
 	}
@@ -337,7 +354,7 @@ func (s *Server) onlyCurrentVersion(root, id string, version int) bool {
 	if err != nil || len(entries) != 1 {
 		return false
 	}
-	return entries[0].Name() == fmt.Sprintf("v%d", version)
+	return entries[0].Name() == versionDirName(version)
 }
 
 // contentMu is process-local. Give other processes a grace period
@@ -396,12 +413,15 @@ const stagingGrace = time.Hour
 
 // a crash can leave staging files behind before request cleanup runs
 func (s *Server) sweepStaging() {
-	root := filepath.Join(s.cfg.DataDir, "pages")
-	entries, err := os.ReadDir(root)
+	entries, err := os.ReadDir(s.pagesDir)
 	if err != nil {
 		slog.Error("read staging directory", "error", err)
 		return
 	}
+	s.sweepStagingEntries(s.pagesDir, entries)
+}
+
+func (s *Server) sweepStagingEntries(root string, entries []os.DirEntry) {
 	cutoff := time.Now().Add(-stagingGrace)
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), stagingPrefix) && !strings.HasPrefix(entry.Name(), legacyStagingPrefix) {

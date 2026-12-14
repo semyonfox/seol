@@ -1,6 +1,8 @@
 package app
 
 import (
+	"bufio"
+	"bytes"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -133,13 +135,109 @@ func passiveHTMLViolation(path string) (string, error) {
 	return reason, err
 }
 
+var htmlBufReaders = sync.Pool{
+	New: func() any { return bufio.NewReaderSize(nil, 32<<10) },
+}
+
 func passiveHTMLViolationAndTitle(path string, wantTitle bool) (string, string, error) {
 	file, err := os.Open(path)
 	if err != nil {
 		return "", "", err
 	}
 	defer file.Close()
-	return passiveHTMLViolationReader(file, wantTitle)
+	br := htmlBufReaders.Get().(*bufio.Reader)
+	br.Reset(file)
+	defer func() {
+		br.Reset(nil)
+		htmlBufReaders.Put(br)
+	}()
+	return passiveHTMLViolationReader(br, wantTitle)
+}
+
+func equalFoldASCII(b []byte, lower string) bool {
+	if len(b) != len(lower) {
+		return false
+	}
+	for i := 0; i < len(b); i++ {
+		c := b[i]
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != lower[i] {
+			return false
+		}
+	}
+	return true
+}
+
+func containsFoldASCII(haystack []byte, needleLower string) bool {
+	n := len(needleLower)
+	if n == 0 || len(haystack) < n {
+		return false
+	}
+	first := needleLower[0]
+	firstUpper := first
+	if first >= 'a' && first <= 'z' {
+		firstUpper = first - ('a' - 'A')
+	}
+	limit := len(haystack) - n
+	for i := 0; i <= limit; i++ {
+		c := haystack[i]
+		if c != first && c != firstUpper {
+			continue
+		}
+		match := true
+		for j := 1; j < n; j++ {
+			hc := haystack[i+j]
+			if hc >= 'A' && hc <= 'Z' {
+				hc += 'a' - 'A'
+			}
+			if hc != needleLower[j] {
+				match = false
+				break
+			}
+		}
+		if match {
+			return true
+		}
+	}
+	return false
+}
+
+func rawStartTagParts(raw []byte) (name, attrs []byte, ok bool) {
+	if len(raw) < 2 || raw[0] != '<' {
+		return nil, nil, false
+	}
+	i := 1
+	for i < len(raw) {
+		c := raw[i]
+		if c == 0 {
+			return nil, nil, false
+		}
+		if c == ' ' || c == '\t' || c == '\n' || c == '\r' || c == '\f' || c == '/' || c == '>' {
+			break
+		}
+		i++
+	}
+	if i == 1 {
+		return nil, nil, false
+	}
+	return raw[1:i], raw[i:], true
+}
+
+func isSensitiveHTMLTag(name []byte, wantTitle bool) bool {
+	switch len(name) {
+	case 4:
+		return equalFoldASCII(name, "base") || equalFoldASCII(name, "form") || equalFoldASCII(name, "meta")
+	case 5:
+		return equalFoldASCII(name, "embed") || equalFoldASCII(name, "frame") || equalFoldASCII(name, "input") || (wantTitle && equalFoldASCII(name, "title"))
+	case 6:
+		return equalFoldASCII(name, "iframe") || equalFoldASCII(name, "object") || equalFoldASCII(name, "script")
+	case 8:
+		return equalFoldASCII(name, "frameset") || equalFoldASCII(name, "textarea")
+	default:
+		return false
+	}
 }
 
 func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, error) {
@@ -175,6 +273,11 @@ func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, er
 		}
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
+		}
+		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !isSensitiveHTMLTag(rawName, !gotTitle) {
+			if bytes.IndexByte(rawAttrs, '&') < 0 && !containsFoldASCII(rawAttrs, "action") && !containsFoldASCII(rawAttrs, "javascript:") {
+				continue
+			}
 		}
 		// TagName and TagAttr normalise names and values without allocating strings per tag
 		rawTag, moreAttr := tokenizer.TagName()
