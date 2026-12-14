@@ -5,14 +5,20 @@ import (
 	"database/sql"
 	"sync"
 	"sync/atomic"
+	"time"
 )
 
 const maxPageCacheEntries = 4096
 
 type cachedPageMeta struct {
-	status  string
-	expires sql.NullString
-	version int
+	status    string
+	expiresAt time.Time
+	hasExpiry bool
+	version   int
+}
+
+func (m cachedPageMeta) isExpiredAt(now time.Time) bool {
+	return m.hasExpiry && !now.Before(m.expiresAt)
 }
 
 type pageMetaCache struct {
@@ -56,9 +62,16 @@ func (s *Server) lookupServedPage(ctx context.Context, id string) (cachedPageMet
 
 func (s *Server) refreshServedPage(ctx context.Context, id string) (cachedPageMeta, error) {
 	var meta cachedPageMeta
-	if err := s.servedPage.QueryRowContext(ctx, id).Scan(&meta.status, &meta.expires, &meta.version); err != nil {
+	var expires sql.NullString
+	if err := s.servedPage.QueryRowContext(ctx, id).Scan(&meta.status, &expires, &meta.version); err != nil {
 		s.pageCache.delete(id)
 		return meta, err
+	}
+	if expires.Valid {
+		if parsed, err := time.Parse(time.RFC3339, expires.String); err == nil {
+			meta.expiresAt = parsed
+			meta.hasExpiry = true
+		}
 	}
 	s.pageCache.set(id, meta)
 	return meta, nil

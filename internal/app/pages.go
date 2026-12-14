@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"mime"
 	"net/http"
 	"os"
@@ -48,22 +47,27 @@ func (s *Server) getStats(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) listPages(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
 	limit := 50
-	if value, err := strconv.Atoi(r.URL.Query().Get("limit")); err == nil && value > 0 && value <= 200 {
+	if value, err := strconv.Atoi(q.Get("limit")); err == nil && value > 0 && value <= 200 {
 		limit = value
 	}
 	// dead rows are retained for stats and would push live ones out of the list
-	query := `SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`
-	if r.URL.Query().Get("status") == "all" {
-		query = `SELECT ` + pageColumns + ` FROM pages ORDER BY created_at DESC LIMIT ?`
+	var (
+		rows *sql.Rows
+		err  error
+	)
+	if q.Get("status") == "all" {
+		rows, err = s.db.QueryContext(r.Context(), `SELECT `+pageColumns+` FROM pages ORDER BY created_at DESC LIMIT ?`, limit)
+	} else {
+		rows, err = s.listActivePages.QueryContext(r.Context(), limit)
 	}
-	rows, err := s.db.QueryContext(r.Context(), query, limit)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not list pages.")
 		return
 	}
 	defer rows.Close()
-	pages := make([]page, 0)
+	pages := make([]page, 0, limit)
 	for rows.Next() {
 		p, err := s.scanPage(rows)
 		if err != nil {
@@ -210,7 +214,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		writeGonePage(w)
 		return
 	}
-	if meta.expires.Valid && isExpired(meta.expires.String) {
+	if meta.isExpiredAt(time.Now().UTC()) {
 		if expireHookForTest != nil {
 			expireHookForTest()
 		}
@@ -219,7 +223,7 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		meta, err = s.refreshServedPage(r.Context(), id)
-		if err != nil || meta.status != "active" || (meta.expires.Valid && isExpired(meta.expires.String)) {
+		if err != nil || meta.status != "active" || meta.isExpiredAt(time.Now().UTC()) {
 			writeGonePage(w)
 			return
 		}
@@ -255,26 +259,52 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer file.Close()
-	w.Header().Set("ETag", fmt.Sprintf(`"v%d-%x-%x"`, version, info.Size(), info.ModTime().UnixNano()))
 	w.Header().Set("Cache-Control", "public, no-cache")
 	// Last-Modified can miss two versions written in the same second
 	r.Header.Del("If-Modified-Since")
-	contentType := mime.TypeByExtension(strings.ToLower(filepath.Ext(path)))
-	if contentType == "" {
-		contentType = "application/octet-stream"
-	}
+	contentType := contentTypeForPath(path)
 	w.Header().Set("Content-Type", contentType)
-	setArtifactContentPolicy(w, contentType)
-	compressible := info.Size() >= minGzipBytes && isCompressibleType(contentType)
+	mediaType := baseMediaType(contentType)
+	setArtifactContentPolicy(w, mediaType)
+	compressible := info.Size() >= minGzipBytes && isCompressibleMediaType(mediaType)
 	if compressible {
 		w.Header().Add("Vary", "Accept-Encoding")
 		if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-			gzETag := fmt.Sprintf(`"v%d-%x-%x-gz"`, version, info.Size(), info.ModTime().UnixNano())
-			serveGzipFile(w, r, file, gzETag)
+			serveGzipFile(w, r, file, formatETag(version, info.Size(), info.ModTime().UnixNano(), true))
 			return
 		}
 	}
+	w.Header().Set("ETag", formatETag(version, info.Size(), info.ModTime().UnixNano(), false))
 	http.ServeContent(w, r, path, time.Time{}, file)
+}
+
+func formatETag(version int, size, modNano int64, gz bool) string {
+	var buf [64]byte
+	b := append(buf[:0], '"', 'v')
+	b = strconv.AppendInt(b, int64(version), 10)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, size, 16)
+	b = append(b, '-')
+	b = strconv.AppendInt(b, modNano, 16)
+	if gz {
+		b = append(b, '-', 'g', 'z')
+	}
+	b = append(b, '"')
+	return string(b)
+}
+
+func contentTypeForPath(path string) string {
+	ext := filepath.Ext(path)
+	for i := 0; i < len(ext); i++ {
+		if ext[i] >= 'A' && ext[i] <= 'Z' {
+			ext = strings.ToLower(ext)
+			break
+		}
+	}
+	if ct := mime.TypeByExtension(ext); ct != "" {
+		return ct
+	}
+	return "application/octet-stream"
 }
 
 var errIsDirectory = errors.New("is a directory")
@@ -308,11 +338,7 @@ func setArtifactCommonHeaders(w http.ResponseWriter) {
 // browsers can execute scripts in XML as well as HTML and SVG, so sandbox by
 // default. PDF, audio and video cannot run page script and need built-in
 // viewers the sandbox breaks (ADR-0002)
-func setArtifactContentPolicy(w http.ResponseWriter, contentType string) {
-	mediaType, _, err := mime.ParseMediaType(contentType)
-	if err != nil {
-		mediaType = contentType
-	}
+func setArtifactContentPolicy(w http.ResponseWriter, mediaType string) {
 	if mediaType == "application/pdf" || strings.HasPrefix(mediaType, "audio/") || strings.HasPrefix(mediaType, "video/") {
 		return
 	}

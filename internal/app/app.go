@@ -143,14 +143,23 @@ func envBool(name string, fallback bool) (bool, error) {
 }
 
 type Server struct {
-	cfg           Config
-	db            *sql.DB
-	servedPage    *sql.Stmt
-	pageCache     pageMetaCache
-	httpServer    *http.Server
-	uploadLimiter *uploadRateLimiter
-	uploadSlots   chan struct{}
-	landing       []byte
+	cfg             Config
+	db              *sql.DB
+	servedPage      *sql.Stmt
+	listActivePages *sql.Stmt
+	expireDue       *sql.Stmt
+	unreclaimed     *sql.Stmt
+	activeVersions  *sql.Stmt
+	pageCache       pageMetaCache
+	httpServer      *http.Server
+	uploadLimiter   *uploadRateLimiter
+	uploadSlots     chan struct{}
+	landing         staticBody
+	landingJS       staticBody
+	landingCSP      string
+	uploadToken     []byte
+	publisherID     string
+	pagesDir        string
 	// hold across row and directory changes so replacement, deletion, expiry and
 	// cleanup see both changes together (ADR-0001)
 	contentMu sync.Mutex
@@ -161,7 +170,8 @@ func New(cfg Config) (*Server, error) {
 	if err := validateConfig(cfg); err != nil {
 		return nil, err
 	}
-	if err := os.MkdirAll(filepath.Join(cfg.DataDir, "pages"), 0o750); err != nil {
+	pagesDir := filepath.Join(cfg.DataDir, "pages")
+	if err := os.MkdirAll(pagesDir, 0o750); err != nil {
 		return nil, fmt.Errorf("create data directory: %w", err)
 	}
 	landing, err := renderLandingPage(cfg)
@@ -178,17 +188,46 @@ func New(cfg Config) (*Server, error) {
 		db.Close()
 		return nil, fmt.Errorf("prepare page lookup: %w", err)
 	}
+	listActivePages, err := db.Prepare(`SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`)
+	if err != nil {
+		_ = errors.Join(servedPage.Close(), db.Close())
+		return nil, fmt.Errorf("prepare page list: %w", err)
+	}
+	expireDue, err := db.Prepare(`UPDATE pages SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`)
+	if err != nil {
+		_ = errors.Join(listActivePages.Close(), servedPage.Close(), db.Close())
+		return nil, fmt.Errorf("prepare expiry update: %w", err)
+	}
+	unreclaimed, err := db.Prepare(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
+	if err != nil {
+		_ = errors.Join(expireDue.Close(), listActivePages.Close(), servedPage.Close(), db.Close())
+		return nil, fmt.Errorf("prepare unreclaimed query: %w", err)
+	}
+	activeVersions, err := db.Prepare(`SELECT id, content_version FROM pages WHERE status = 'active'`)
+	if err != nil {
+		_ = errors.Join(unreclaimed.Close(), expireDue.Close(), listActivePages.Close(), servedPage.Close(), db.Close())
+		return nil, fmt.Errorf("prepare active versions query: %w", err)
+	}
 	s := &Server{
-		cfg:           cfg,
-		db:            db,
-		servedPage:    servedPage,
-		uploadLimiter: newUploadRateLimiter(cfg.UploadsPerMinute, time.Minute),
-		uploadSlots:   make(chan struct{}, cfg.MaxConcurrent),
-		landing:       landing,
+		cfg:             cfg,
+		db:              db,
+		servedPage:      servedPage,
+		listActivePages: listActivePages,
+		expireDue:       expireDue,
+		unreclaimed:     unreclaimed,
+		activeVersions:  activeVersions,
+		uploadLimiter:   newUploadRateLimiter(cfg.UploadsPerMinute, time.Minute),
+		uploadSlots:     make(chan struct{}, cfg.MaxConcurrent),
+		landing:         newStaticBody(landing),
+		landingJS:       newStaticBody(assets.LandingJS),
+		landingCSP:      landingCSP(cfg),
+		uploadToken:     []byte(cfg.UploadToken),
+		publisherID:     publisherID(cfg.UploadToken),
+		pagesDir:        pagesDir,
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.landingPage)
-	mux.HandleFunc("GET /landing.js", serveLandingScript)
+	mux.HandleFunc("GET /landing.js", s.landingScript)
 	mux.HandleFunc("GET /logo.svg", serveBrandAsset(assets.LogoSVG))
 	mux.HandleFunc("GET /favicon.svg", serveBrandAsset(assets.IconSVG))
 	mux.HandleFunc("GET /health", s.health)
@@ -267,7 +306,14 @@ func validateConfig(cfg Config) error {
 }
 
 func (s *Server) Close() error {
-	return errors.Join(s.servedPage.Close(), s.db.Close())
+	return errors.Join(
+		s.activeVersions.Close(),
+		s.unreclaimed.Close(),
+		s.expireDue.Close(),
+		s.listActivePages.Close(),
+		s.servedPage.Close(),
+		s.db.Close(),
+	)
 }
 
 // drain handlers before the caller can close their database
@@ -295,7 +341,7 @@ func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 			return
 		}
 		got := strings.TrimPrefix(auth, "Bearer ")
-		if len(got) != len(s.cfg.UploadToken) || subtle.ConstantTimeCompare([]byte(got), []byte(s.cfg.UploadToken)) != 1 {
+		if len(got) != len(s.uploadToken) || subtle.ConstantTimeCompare([]byte(got), s.uploadToken) != 1 {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "A valid bearer token is required.")
 			return
 		}
@@ -342,7 +388,10 @@ func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
 	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
 		return rf.ReadFrom(src)
 	}
-	return io.Copy(w.ResponseWriter, src)
+	buf := copyBuffers.Get().(*[32 << 10]byte)
+	n, err := io.CopyBuffer(struct{ io.Writer }{w.ResponseWriter}, src, buf[:])
+	copyBuffers.Put(buf)
+	return n, err
 }
 
 // Unwrap lets http.ResponseController reach the underlying connection.
@@ -361,16 +410,39 @@ const redactedID = "[id]"
 
 // page IDs grant access, so log the route with its ID replaced
 func redactPagePath(path string) string {
-	segments := strings.Split(path, "/")
-	for i := 1; i < len(segments); i++ {
-		if segments[i-1] != "p" && segments[i-1] != "pages" {
-			continue
-		}
-		if validID(segments[i]) {
-			segments[i] = redactedID
-		}
+	if !strings.Contains(path, "/p/") && !strings.Contains(path, "/pages/") {
+		return path
 	}
-	return strings.Join(segments, "/")
+	var out strings.Builder
+	prev := ""
+	start := 0
+	for start <= len(path) {
+		end := strings.IndexByte(path[start:], '/')
+		if end < 0 {
+			end = len(path)
+		} else {
+			end += start
+		}
+		seg := path[start:end]
+		if (prev == "p" || prev == "pages") && validID(seg) {
+			if out.Len() == 0 {
+				out.Grow(len(path))
+				out.WriteString(path[:start])
+			}
+			out.WriteString(redactedID)
+		} else if out.Len() > 0 {
+			out.WriteString(seg)
+		}
+		if end < len(path) && out.Len() > 0 {
+			out.WriteByte('/')
+		}
+		prev = seg
+		start = end + 1
+	}
+	if out.Len() == 0 {
+		return path
+	}
+	return out.String()
 }
 
 // filesystem errors can contain the complete page path

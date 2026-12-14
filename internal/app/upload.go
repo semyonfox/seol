@@ -53,7 +53,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
-	root := filepath.Join(s.cfg.DataDir, "pages", id)
+	root := filepath.Join(s.pagesDir, id)
 	if err := os.Mkdir(root, 0o750); err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not prepare page.")
 		return
@@ -64,9 +64,10 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	now := time.Now().UTC()
+	nowStr := now.Format(time.RFC3339)
 	created, err := s.scanPage(s.db.QueryRow(`INSERT INTO pages(id,title,status,created_at,updated_at,expires_at,size_bytes,file_count,content_version,ttl_seconds,publisher_id)
 		VALUES(?,?,'active',?,?,?,?,?,1,?,?) RETURNING `+pageColumns,
-		id, title, now.Format(time.RFC3339), now.Format(time.RFC3339), expiresAt(ttl, now), upload.size, upload.files, ttlSeconds(ttl), publisherID(s.cfg.UploadToken)))
+		id, title, nowStr, nowStr, expiresAt(ttl, now), upload.size, upload.files, ttlSeconds(ttl), s.publisherID))
 	if err != nil {
 		_ = os.RemoveAll(root)
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not record page.")
@@ -146,7 +147,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 	if err != nil {
 		return upload, uploadError{400, "INVALID_REQUEST", "Send the upload as multipart/form-data."}
 	}
-	staging := filepath.Join(s.cfg.DataDir, "pages")
+	staging := s.pagesDir
 	upload.dir, err = os.MkdirTemp(staging, stagingPrefix)
 	if err != nil {
 		return upload, err
@@ -223,10 +224,15 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 		}
 	}
 	index := filepath.Join(upload.dir, "index.html")
-	if info, err := os.Lstat(index); err != nil || !info.Mode().IsRegular() {
-		return upload, uploadError{400, "INDEX_REQUIRED", "Archive must contain an index.html file at its root."}
+	var extractedTitle string
+	if archivePath != "" {
+		if info, err := os.Lstat(index); err != nil || !info.Mode().IsRegular() {
+			return upload, uploadError{400, "INDEX_REQUIRED", "Archive must contain an index.html file at its root."}
+		}
+		extractedTitle, err = validatePassiveHTMLTreeWithTitle(upload.dir, index)
+	} else {
+		extractedTitle, err = validateTreeDoc(upload.dir, treeDocFile{path: index, kind: "html", isIndex: true})
 	}
-	extractedTitle, err := validatePassiveHTMLTreeWithTitle(upload.dir, index)
 	if err != nil {
 		return upload, err
 	}

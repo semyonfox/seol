@@ -236,6 +236,9 @@ func uploadBody(source string, fields map[string]string) ([]byte, string, error)
 		fmt.Fprintf(os.Stderr, "Skipped %d hidden file(s) or folder(s) whose names start with a dot.\n", skipped)
 	}
 	var body bytes.Buffer
+	if inMemory != nil {
+		body.Grow(len(inMemory) + 512)
+	}
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", uploadName)
 	if err != nil {
