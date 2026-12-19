@@ -36,4 +36,10 @@ func TestBrandAssets(t *testing.T) {
 			t.Fatalf("GET %s did not return SVG", path)
 		}
 	}
+
+	ico := httptest.NewRecorder()
+	s.httpServer.Handler.ServeHTTP(ico, httptest.NewRequestWithContext(context.Background(), http.MethodGet, "/favicon.ico", nil))
+	if ico.Code != http.StatusOK || ico.Header().Get("Content-Type") != "image/x-icon" || !bytes.HasPrefix(ico.Body.Bytes(), []byte{0, 0, 1, 0}) {
+		t.Fatalf("GET /favicon.ico = %d %q, want an ICO", ico.Code, ico.Header().Get("Content-Type"))
+	}
 }

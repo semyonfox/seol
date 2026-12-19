@@ -237,9 +237,9 @@ func (s *Server) landingPage(w http.ResponseWriter, r *http.Request) {
 	s.landing.write(w, r)
 }
 
-func serveBrandAsset(data []byte) http.HandlerFunc {
+func serveBrandAsset(contentType string, data []byte) http.HandlerFunc {
 	return func(w http.ResponseWriter, _ *http.Request) {
-		w.Header().Set("Content-Type", "image/svg+xml")
+		w.Header().Set("Content-Type", contentType)
 		w.Header().Set("Cache-Control", "public, max-age=3600")
 		_, _ = w.Write(data)
 	}
