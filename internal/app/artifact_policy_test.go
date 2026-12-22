@@ -311,8 +311,7 @@ func TestHTMLAndXMLApplyTheSameMarkupRules(t *testing.T) {
 			t.Errorf("%s: wrongly rejected, HTML says %q, XML says %q", markup, inHTML, inXML)
 		}
 	}
-	// XML names are case sensitive, so a browser ignores TYPE here
 	if violation("page.xhtml", `<input type="password" TYPE="radio"/>`) == "" {
-		t.Error("XML: an ignored attribute hid a password input")
+		t.Error("XML names are case sensitive, so TYPE must not hide the password type")
 	}
 }
