@@ -7,7 +7,7 @@
 2 assets/seol-logo.svg
 1 compose.yaml
 1 examples/choices/index.html
-2 go.mod
+4 go.mod
 8 internal/app/app.go
 9 internal/app/app_test.go
 4 internal/app/archive.go
@@ -24,4 +24,4 @@
 2 internal/app/page_lifecycle_test.go
 13 internal/app/pages.go
 11 internal/app/upload.go
-3 scripts/seol.js
+4 scripts/seol.js
