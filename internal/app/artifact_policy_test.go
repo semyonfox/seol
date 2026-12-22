@@ -271,3 +271,48 @@ func TestPassiveHTMLPrescreenEdgeCases(t *testing.T) {
 		}
 	}
 }
+
+func TestHTMLAndXMLApplyTheSameMarkupRules(t *testing.T) {
+	const open, end = `<html xmlns="http://www.w3.org/1999/xhtml" xmlns:x="urn:x" xmlns:xlink="http://www.w3.org/1999/xlink">`, `</html>`
+	violation := func(name, markup string) string {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if err := os.WriteFile(path, []byte(open+markup+end), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_, err := validateTreeDoc(filepath.Dir(path), treeDocFile{path: path, kind: documentKind(name)})
+		if err == nil {
+			return ""
+		}
+		_, reason, _ := strings.Cut(err.Error(), " contains ")
+		return reason
+	}
+	for _, markup := range []string{
+		`<base/>`, `<embed/>`, `<form></form>`, `<frame/>`, `<frameset></frameset>`, `<iframe></iframe>`, `<object></object>`, `<textarea></textarea>`,
+		`<input/>`,
+		`<input type="password"/>`,
+		`<input type="password" x:type="radio"/>`,
+		`<input x:type="radio"/>`,
+		`<script src="x.js"></script>`,
+		`<script type="module"></script>`,
+		`<script type="module" x:type="text/javascript"></script>`,
+		`<meta http-equiv="refresh" content="1"/>`,
+		`<a href=" JavaScript:x">x</a>`,
+		`<a xlink:href="javascript:x">x</a>`,
+		`<button formaction="/x">x</button>`,
+	} {
+		inHTML, inXML := violation("page.html", markup), violation("page.xhtml", markup)
+		if inHTML == "" || inHTML != inXML {
+			t.Errorf("%s: HTML says %q, XML says %q", markup, inHTML, inXML)
+		}
+	}
+	for _, markup := range []string{`<input type="radio"/>`, `<script>x()</script>`, `<a href="x.html">x</a>`} {
+		if inHTML, inXML := violation("page.html", markup), violation("page.xhtml", markup); inHTML != "" || inXML != "" {
+			t.Errorf("%s: wrongly rejected, HTML says %q, XML says %q", markup, inHTML, inXML)
+		}
+	}
+	// XML names are case sensitive, so a browser ignores TYPE here
+	if violation("page.xhtml", `<input type="password" TYPE="radio"/>`) == "" {
+		t.Error("XML: an ignored attribute hid a password input")
+	}
+}
