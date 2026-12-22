@@ -11,7 +11,7 @@ test:
 
 check: setup
 	.githooks/pre-commit --all
-	@unformatted="$$(gofmt -l cmd internal)"; \
+	@unformatted="$$(gofmt -l .)"; \
 	test -z "$$unformatted" || { echo "Run 'make format' to format:" >&2; echo "$$unformatted" >&2; exit 1; }
 	go run ./scripts/commentlint
 	go vet ./...
@@ -20,7 +20,7 @@ check: setup
 	npm pack --dry-run
 
 format:
-	gofmt -w cmd internal
+	gofmt -w .
 
 cross-build:
 	./scripts/build-all.sh
