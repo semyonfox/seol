@@ -245,6 +245,10 @@ func TestPassiveHTMLPrescreenEdgeCases(t *testing.T) {
 		`<iframe>`,
 		`<a/href="javascript:x">`,
 		"<a\thref=javascript:x>",
+		"<a href=\"java\tscript:x\">",
+		"<a href=\"javas\ncript:x\">",
+		"<a href=\"\x01javascript:x\">",
+		`<a href="java&#9;script:x">`,
 		`<x-y action=1>`,
 	}
 	for _, doc := range disallowed {
@@ -293,6 +297,7 @@ func TestHTMLAndXMLApplyTheSameMarkupRules(t *testing.T) {
 		`<script type="module" x:type="text/javascript"></script>`,
 		`<meta http-equiv="refresh" content="1"/>`,
 		`<a href=" JavaScript:x">x</a>`,
+		`<a href="java&#9;script:x">x</a>`,
 		`<a xlink:href="javascript:x">x</a>`,
 		`<button formaction="/x">x</button>`,
 	} {
