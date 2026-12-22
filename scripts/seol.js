@@ -145,8 +145,8 @@ async function main() {
   const platformCache = process.platform === "win32"
     ? (process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"))
     : (process.env.XDG_CACHE_HOME || path.join(os.homedir(), ".cache"));
-  const cacheRoot = process.env.SEOL_CLI_CACHE_DIR ||
-    path.join(platformCache, "seol", "cli", version);
+  // asset names carry no version, so the version folder is what makes an upgrade download a new binary
+  const cacheRoot = path.join(process.env.SEOL_CLI_CACHE_DIR || path.join(platformCache, "seol", "cli"), version);
   const binaryPath = path.join(cacheRoot, assetName);
   if (!fs.existsSync(binaryPath)) {
     await installBinary(binaryPath, assetName);
