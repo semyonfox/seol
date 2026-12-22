@@ -98,17 +98,19 @@ func prepareMarkdownUpload(source, titleOverride string) (upload string, inMemor
 func existingLocalAssets(baseDir string, refs []string) []string {
 	var found []string
 	for _, rel := range refs {
-		full := filepath.Join(baseDir, filepath.FromSlash(rel))
-		info, err := os.Lstat(full)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
-			continue
+		if _, err := os.Lstat(filepath.Join(baseDir, filepath.FromSlash(rel))); err == nil {
+			found = append(found, rel)
 		}
-		found = append(found, rel)
 	}
 	return found
 }
 
 func bundleMarkdownZIP(indexHTML []byte, baseDir string, refs []string) (string, error) {
+	root, err := os.OpenRoot(baseDir)
+	if err != nil {
+		return "", err
+	}
+	defer root.Close()
 	tmp, err := os.CreateTemp("", "seol-*.zip")
 	if err != nil {
 		return "", err
@@ -122,8 +124,7 @@ func bundleMarkdownZIP(indexHTML []byte, baseDir string, refs []string) (string,
 		if err != nil {
 			break
 		}
-		full := filepath.Join(baseDir, filepath.FromSlash(rel))
-		err = addFileToZIP(zw, full, rel)
+		err = addFileToZIP(zw, root, rel)
 	}
 	if closeErr := errors.Join(err, zw.Close(), tmp.Close()); closeErr != nil {
 		_ = os.Remove(tmp.Name())
@@ -132,15 +133,26 @@ func bundleMarkdownZIP(indexHTML []byte, baseDir string, refs []string) (string,
 	return tmp.Name(), nil
 }
 
-func addFileToZIP(zw *zip.Writer, fullPath, rel string) error {
-	info, err := os.Lstat(fullPath)
-	if err != nil {
-		return err
+// every local file enters an upload here, so one place refuses links. root also
+// stops a path swapped for a link after the check from leaving the source
+func addFileToZIP(zw *zip.Writer, root *os.Root, name string) error {
+	var info os.FileInfo
+	for end := 1; end <= len(name); end++ {
+		if end < len(name) && name[end] != '/' {
+			continue
+		}
+		var err error
+		if info, err = root.Lstat(name[:end]); err != nil {
+			return err
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			return fmt.Errorf("symbolic links are not supported: %s", filepath.Join(root.Name(), name[:end]))
+		}
 	}
-	if info.Mode()&os.ModeSymlink != 0 {
-		return fmt.Errorf("symbolic links are not supported: %s", fullPath)
+	if info == nil || !info.Mode().IsRegular() {
+		return fmt.Errorf("only regular files are supported: %s", filepath.Join(root.Name(), name))
 	}
-	in, err := os.Open(fullPath)
+	in, err := root.Open(name)
 	if err != nil {
 		return err
 	}
@@ -150,13 +162,13 @@ func addFileToZIP(zw *zip.Writer, fullPath, rel string) error {
 		return err
 	}
 	if !os.SameFile(info, opened) {
-		return fmt.Errorf("file changed while publishing: %s", fullPath)
+		return fmt.Errorf("file changed while publishing: %s", filepath.Join(root.Name(), name))
 	}
 	header, err := zip.FileInfoHeader(opened)
 	if err != nil {
 		return err
 	}
-	header.Name = rel
+	header.Name = name
 	header.Method = zip.Deflate
 	out, err := zw.CreateHeader(header)
 	if err != nil {

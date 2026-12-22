@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"log/slog"
 	"net/http"
 	"os"
@@ -319,6 +320,7 @@ func (s *Server) Close() error {
 
 // drain handlers before the caller can close their database
 func (s *Server) Serve(ctx context.Context) error {
+	log.SetOutput(redactingWriter{log.Writer()})
 	go s.cleanupLoop(ctx)
 	shutdown := make(chan error, 1)
 	go func() {
@@ -403,52 +405,36 @@ func logging(next http.Handler) http.Handler {
 		start := time.Now()
 		rw := &responseWriter{ResponseWriter: w, status: 200}
 		next.ServeHTTP(rw, r)
-		slog.Info("request", "method", r.Method, "path", redactPagePath(r.URL.Path), "status", rw.status, "duration_ms", time.Since(start).Milliseconds())
+		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", rw.status, "duration_ms", time.Since(start).Milliseconds())
 	})
 }
 
 const redactedID = "[id]"
 
-// page IDs grant access, so log the route with its ID replaced
-func redactPagePath(path string) string {
-	if !strings.Contains(path, "/p/") && !strings.Contains(path, "/pages/") {
-		return path
-	}
-	var out strings.Builder
-	prev := ""
-	start := 0
-	for start <= len(path) {
-		end := strings.IndexByte(path[start:], '/')
-		if end < 0 {
-			end = len(path)
-		} else {
-			end += start
-		}
-		seg := path[start:end]
-		if (prev == "p" || prev == "pages") && validID(seg) {
-			if out.Len() == 0 {
-				out.Grow(len(path))
-				out.WriteString(path[:start])
-			}
-			out.WriteString(redactedID)
-		} else if out.Len() > 0 {
-			out.WriteString(seg)
-		}
-		if end < len(path) && out.Len() > 0 {
-			out.WriteByte('/')
-		}
-		prev = seg
-		start = end + 1
-	}
-	if out.Len() == 0 {
-		return path
-	}
-	return out.String()
-}
+// page IDs grant access, so replace them in everything the process logs.
+// log writes each entry in one call, so an ID is never split between writes
+type redactingWriter struct{ out io.Writer }
 
-// filesystem errors can contain the complete page path
-func redactError(err error, id string) string {
-	return strings.ReplaceAll(err.Error(), id, redactedID)
+func (w redactingWriter) Write(entry []byte) (int, error) {
+	var clean []byte
+	copied, start := 0, 0
+	for i := 0; i <= len(entry); i++ {
+		if i < len(entry) && isIDByte(entry[i]) {
+			continue
+		}
+		if i-start == pageIDLength {
+			clean = append(append(clean, entry[copied:start]...), redactedID...)
+			copied = i
+		}
+		start = i + 1
+	}
+	if copied == 0 {
+		return w.out.Write(entry)
+	}
+	if _, err := w.out.Write(append(clean, entry[copied:]...)); err != nil {
+		return 0, err
+	}
+	return len(entry), nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {

@@ -262,16 +262,16 @@ func (s *Server) reclaimPageFiles(id string) {
 	var dead bool
 	if err := s.db.QueryRow(`SELECT status != 'active' FROM pages WHERE id = ?`, id).Scan(&dead); err != nil || !dead {
 		if err != nil && !errors.Is(err, sql.ErrNoRows) {
-			slog.Error("read page for reclaim", "page_id", redactedID, "error", redactError(err, id))
+			slog.Error("read page for reclaim", "page_id", id, "error", err)
 		}
 		return
 	}
 	if err := removePageFiles(s.cfg.DataDir, id); err != nil {
-		slog.Error("clean up page files", "page_id", redactedID, "error", redactError(err, id))
+		slog.Error("clean up page files", "page_id", id, "error", err)
 		return
 	}
 	if _, err := s.db.Exec(`UPDATE pages SET files_removed = 1 WHERE id = ?`, id); err != nil {
-		slog.Error("record page file removal", "page_id", redactedID, "error", redactError(err, id))
+		slog.Error("record page file removal", "page_id", id, "error", err)
 	}
 }
 
@@ -280,7 +280,7 @@ func (s *Server) expireIfDue(id string) bool {
 	now := time.Now().UTC().Format(time.RFC3339)
 	result, err := s.db.Exec(`UPDATE pages SET status='expired' WHERE id=? AND status='active' AND expires_at IS NOT NULL AND expires_at<=?`, id, now)
 	if err != nil {
-		slog.Error("expire page", "page_id", redactedID, "error", redactError(err, id))
+		slog.Error("expire page", "page_id", id, "error", err)
 		return false
 	}
 	if changed, err := result.RowsAffected(); err != nil || changed != 1 {
@@ -304,15 +304,6 @@ func (s *Server) versionPath(id string, version int) string {
 
 // a crash before recording a new version can leave it on disk. Sweep
 // unreferenced versions so they cannot obstruct later replacements (ADR-0001)
-func (s *Server) sweepOrphanedPages() {
-	entries, err := os.ReadDir(s.pagesDir)
-	if err != nil {
-		slog.Error("read pages directory", "error", err)
-		return
-	}
-	s.sweepOrphanedEntries(s.pagesDir, entries)
-}
-
 func (s *Server) sweepOrphanedEntries(root string, entries []os.DirEntry) {
 	activeVersions, err := s.activePageVersions()
 	if err != nil {
@@ -375,12 +366,12 @@ func (s *Server) sweepPageDir(root, id string) {
 			return
 		}
 		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
-			slog.Error("sweep orphaned page", "page_id", redactedID, "error", redactError(err, id))
+			slog.Error("sweep orphaned page", "page_id", id, "error", err)
 		}
 		return
 	}
 	if err != nil {
-		slog.Error("read page for sweep", "page_id", redactedID, "error", redactError(err, id))
+		slog.Error("read page for sweep", "page_id", id, "error", err)
 		return
 	}
 	if status != "active" {
@@ -388,7 +379,7 @@ func (s *Server) sweepPageDir(root, id string) {
 	}
 	versions, err := os.ReadDir(filepath.Join(root, id))
 	if err != nil {
-		slog.Error("read page versions", "page_id", redactedID, "error", redactError(err, id))
+		slog.Error("read page versions", "page_id", id, "error", err)
 		return
 	}
 	current := filepath.Base(s.versionPath(id, version))
@@ -397,7 +388,7 @@ func (s *Server) sweepPageDir(root, id string) {
 			continue
 		}
 		if err := os.RemoveAll(filepath.Join(root, id, entry.Name())); err != nil {
-			slog.Error("sweep stale page version", "page_id", redactedID, "error", redactError(err, id))
+			slog.Error("sweep stale page version", "page_id", id, "error", err)
 		}
 	}
 }
@@ -412,15 +403,6 @@ const legacyStagingPrefix = ".upload-"
 const stagingGrace = time.Hour
 
 // a crash can leave staging files behind before request cleanup runs
-func (s *Server) sweepStaging() {
-	entries, err := os.ReadDir(s.pagesDir)
-	if err != nil {
-		slog.Error("read staging directory", "error", err)
-		return
-	}
-	s.sweepStagingEntries(s.pagesDir, entries)
-}
-
 func (s *Server) sweepStagingEntries(root string, entries []os.DirEntry) {
 	cutoff := time.Now().Add(-stagingGrace)
 	for _, entry := range entries {

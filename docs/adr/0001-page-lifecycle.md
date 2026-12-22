@@ -16,3 +16,8 @@ A failed removal leaves the flag unset for the next sweep.
 
 The grace period also gives another process time to finish placing files.
 It does not coordinate writes between replicas.
+
+Page reads cache the row. A write clears the entry only after it commits, so a
+read that started earlier could store the old row afterwards. Every cache fill
+notes how many clears have happened and stores nothing if that number moved
+while it was reading.

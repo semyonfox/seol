@@ -167,6 +167,43 @@ func TestRenewedPageSurvivesAStaleExpiryRead(t *testing.T) {
 	}
 }
 
+func TestReadHoldingAReplacedVersionServesTheNewOne(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>first</h1>"), "")
+	get := func(path string) (int, string) {
+		t.Helper()
+		resp, err := http.Get(web.URL + "/p/" + p.ID + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := readBody(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, body
+	}
+	get("/")
+
+	if err := os.Rename(s.versionPath(p.ID, 1), s.versionPath(p.ID, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE pages SET content_version = 2 WHERE id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := get("/"); status != http.StatusOK || body != "<h1>first</h1>" {
+		t.Fatalf("read during a replace: status = %d body = %q", status, body)
+	}
+	if status, _ := get("/missing.css"); status != http.StatusNotFound {
+		t.Fatalf("missing asset status = %d, want 404", status)
+	}
+}
+
 func TestPageLifecycleRejectsIllegalTransitions(t *testing.T) {
 	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
 	if err != nil {
@@ -382,7 +419,7 @@ func TestSweepReclaimsOrphanedStagingEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.sweepStaging()
+	s.cleanupExpired()
 
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("staging directory from an earlier version survived: %v", err)
@@ -408,5 +445,29 @@ func TestReclaimLeavesLivePageFiles(t *testing.T) {
 	s.reclaimPageFiles(p.ID)
 	if _, err := os.Stat(s.versionPath(p.ID, p.ContentVersion)); err != nil {
 		t.Fatalf("reclaim removed a live page's files: %v", err)
+	}
+}
+
+func TestWriteDuringCacheFillIsNotOverwritten(t *testing.T) {
+	var cache pageMetaCache
+	for name, write := range map[string]func(){
+		"replace": func() { cache.delete("page") },
+		"sweep":   cache.clear,
+	} {
+		if _, err := cache.fill("page", func() (cachedPageMeta, error) {
+			write()
+			return cachedPageMeta{status: "active", version: 1}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if meta, ok := cache.get("page"); ok {
+			t.Fatalf("%s: a row read before the write was cached: %+v", name, meta)
+		}
+	}
+	if _, err := cache.fill("page", func() (cachedPageMeta, error) { return cachedPageMeta{version: 2}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := cache.get("page"); !ok || meta.version != 2 {
+		t.Fatalf("undisturbed fill was not cached: %+v %t", meta, ok)
 	}
 }

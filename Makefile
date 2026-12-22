@@ -14,6 +14,7 @@ check: setup
 	@unformatted="$$(gofmt -l .)"; \
 	test -z "$$unformatted" || { echo "Run 'make format' to format:" >&2; echo "$$unformatted" >&2; exit 1; }
 	go run ./scripts/commentlint
+	./scripts/deadcode.sh
 	go vet ./...
 	go test -race ./...
 	npm test

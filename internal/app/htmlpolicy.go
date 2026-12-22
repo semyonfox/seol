@@ -3,6 +3,7 @@ package app
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"encoding/xml"
 	"errors"
 	"fmt"
@@ -18,15 +19,24 @@ import (
 	"golang.org/x/net/html"
 )
 
-var activeHTMLTags = map[string]bool{
-	"base":     true,
-	"embed":    true,
-	"form":     true,
-	"frame":    true,
-	"frameset": true,
-	"iframe":   true,
-	"object":   true,
-	"textarea": true,
+type tagRule struct {
+	banned bool
+	check  func(elementCheck) string
+}
+
+// the HTML prescreen skips any tag missing here, so list every rule in this table
+var tagRules = map[string]tagRule{
+	"base":     {banned: true},
+	"embed":    {banned: true},
+	"form":     {banned: true},
+	"frame":    {banned: true},
+	"frameset": {banned: true},
+	"iframe":   {banned: true},
+	"input":    {check: inputViolation},
+	"meta":     {check: metaViolation},
+	"object":   {banned: true},
+	"script":   {check: scriptViolation},
+	"textarea": {banned: true},
 }
 
 var allowedInputTypes = map[string]bool{
@@ -37,15 +47,81 @@ var allowedInputTypes = map[string]bool{
 	"range":    true,
 }
 
+// HTML and XML parse differently but feed the same check
+type elementCheck struct {
+	tag            string
+	typeValue      string
+	externalScript bool
+	metaRefresh    bool
+	badAttribute   string
+}
+
+func (e *elementCheck) attribute(name string, raw []byte) {
+	reason := ""
+	switch name {
+	case "type":
+		e.typeValue = normaliseValue(raw)
+	case "http-equiv":
+		e.metaRefresh = normaliseValue(raw) == "refresh"
+	case "href", "src", "xlink:href":
+		e.externalScript = true
+		if strings.HasPrefix(normaliseValue(raw), "javascript:") {
+			reason = "a javascript: URL"
+		}
+	case "action", "formaction":
+		reason = name + " submission target"
+		if strings.HasPrefix(normaliseValue(raw), "javascript:") {
+			reason = "a javascript: URL"
+		}
+	}
+	if e.badAttribute == "" {
+		e.badAttribute = reason
+	}
+}
+
+func (e elementCheck) violation() string {
+	rule := tagRules[e.tag]
+	switch {
+	case rule.banned:
+		return "<" + e.tag + ">"
+	case e.badAttribute != "":
+		return e.badAttribute
+	case rule.check != nil:
+		return rule.check(e)
+	}
+	return ""
+}
+
+func normaliseValue(raw []byte) string { return strings.TrimSpace(strings.ToLower(string(raw))) }
+
+func metaViolation(e elementCheck) string {
+	if e.metaRefresh {
+		return "a meta refresh"
+	}
+	return ""
+}
+
+func inputViolation(e elementCheck) string {
+	if allowedInputTypes[e.typeValue] {
+		return ""
+	}
+	return fmt.Sprintf("<input type=%q>", cmp.Or(e.typeValue, "text"))
+}
+
+func scriptViolation(e elementCheck) string {
+	if e.externalScript {
+		return "an external <script src>"
+	}
+	if !classicScriptType(e.typeValue) {
+		return fmt.Sprintf("<script type=%q>", e.typeValue)
+	}
+	return ""
+}
+
 type treeDocFile struct {
 	path    string
 	kind    string
 	isIndex bool
-}
-
-func validatePassiveHTMLTree(root string) error {
-	_, err := validatePassiveHTMLTreeWithTitle(root, "")
-	return err
 }
 
 func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
@@ -128,11 +204,6 @@ func validateTreeDoc(root string, doc treeDocFile) (string, error) {
 		return "", uploadError{400, "ACTIVE_HTML", fmt.Sprintf("%s contains %s; Seol accepts contained HTML only.", filepath.ToSlash(relative), reason)}
 	}
 	return title, nil
-}
-
-func passiveHTMLViolation(path string) (string, error) {
-	reason, _, err := passiveHTMLViolationAndTitle(path, false)
-	return reason, err
 }
 
 var htmlBufReaders = sync.Pool{
@@ -225,19 +296,19 @@ func rawStartTagParts(raw []byte) (name, attrs []byte, ok bool) {
 	return raw[1:i], raw[i:], true
 }
 
-func isSensitiveHTMLTag(name []byte, wantTitle bool) bool {
-	switch len(name) {
-	case 4:
-		return equalFoldASCII(name, "base") || equalFoldASCII(name, "form") || equalFoldASCII(name, "meta")
-	case 5:
-		return equalFoldASCII(name, "embed") || equalFoldASCII(name, "frame") || equalFoldASCII(name, "input") || (wantTitle && equalFoldASCII(name, "title"))
-	case 6:
-		return equalFoldASCII(name, "iframe") || equalFoldASCII(name, "object") || equalFoldASCII(name, "script")
-	case 8:
-		return equalFoldASCII(name, "frameset") || equalFoldASCII(name, "textarea")
-	default:
-		return false
+func hasTagRule(name []byte) bool {
+	var lower [32]byte
+	if len(name) > len(lower) {
+		return true
 	}
+	for i, c := range name {
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		lower[i] = c
+	}
+	_, ok := tagRules[string(lower[:len(name)])]
+	return ok
 }
 
 func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, error) {
@@ -274,7 +345,7 @@ func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, er
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
 		}
-		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !isSensitiveHTMLTag(rawName, !gotTitle) {
+		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !hasTagRule(rawName) && (gotTitle || !equalFoldASCII(rawName, "title")) {
 			if bytes.IndexByte(rawAttrs, '&') < 0 && !containsFoldASCII(rawAttrs, "action") && !containsFoldASCII(rawAttrs, "javascript:") {
 				continue
 			}
@@ -285,57 +356,14 @@ func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, er
 		if !gotTitle && tag == "title" && tokenType == html.StartTagToken {
 			inTitle = true
 		}
-		if activeHTMLTags[tag] {
-			return "<" + tag + ">", "", nil
-		}
-		metaRefresh := false
-		inputType := ""
-		scriptType := ""
-		externalScript := false
+		check := elementCheck{tag: tag}
 		for moreAttr {
 			var key, raw []byte
 			key, raw, moreAttr = tokenizer.TagAttr()
-			name := string(key)
-			value := ""
-			switch name {
-			case "type", "href", "src", "xlink:href", "action", "formaction", "http-equiv":
-				value = strings.TrimSpace(strings.ToLower(string(raw)))
-			}
-			if tag == "input" && name == "type" {
-				inputType = value
-			}
-			if tag == "script" && name == "type" {
-				scriptType = value
-			}
-			if tag == "script" && (name == "src" || name == "href" || name == "xlink:href") {
-				externalScript = true
-			}
-			if (name == "href" || name == "src" || name == "xlink:href" || name == "action" || name == "formaction") && strings.HasPrefix(value, "javascript:") {
-				return "a javascript: URL", "", nil
-			}
-			if name == "action" || name == "formaction" {
-				return name + " submission target", "", nil
-			}
-			if tag == "meta" && name == "http-equiv" && value == "refresh" {
-				metaRefresh = true
-			}
+			check.attribute(string(key), raw)
 		}
-		if metaRefresh {
-			return "a meta refresh", "", nil
-		}
-		if tag == "input" && !allowedInputTypes[inputType] {
-			if inputType == "" {
-				inputType = "text"
-			}
-			return fmt.Sprintf("<input type=%q>", inputType), "", nil
-		}
-		if tag == "script" {
-			if externalScript {
-				return "an external <script src>", "", nil
-			}
-			if !classicScriptType(scriptType) {
-				return fmt.Sprintf("<script type=%q>", scriptType), "", nil
-			}
+		if reason := check.violation(); reason != "" {
+			return reason, "", nil
 		}
 	}
 }
@@ -425,55 +453,23 @@ func passiveXMLViolation(path string) (string, error) {
 	}
 }
 
+const xlinkNamespace = "http://www.w3.org/1999/xlink"
+
+// skip prefixed XML attributes, which a browser does not read as the plain name
 func xmlStartViolation(element xml.StartElement) string {
-	tag := strings.ToLower(element.Name.Local)
-	if activeHTMLTags[tag] {
-		return "<" + tag + ">"
-	}
-	metaRefresh := false
-	inputType := ""
-	scriptType := ""
-	externalScript := false
+	check := elementCheck{tag: strings.ToLower(element.Name.Local)}
 	for _, attribute := range element.Attr {
-		name := strings.ToLower(attribute.Name.Local)
-		value := strings.TrimSpace(strings.ToLower(attribute.Value))
-		if tag == "input" && name == "type" {
-			inputType = value
+		name := attribute.Name.Local
+		switch attribute.Name.Space {
+		case "":
+		case xlinkNamespace:
+			name = "xlink:" + name
+		default:
+			continue
 		}
-		if tag == "script" && name == "type" {
-			scriptType = value
-		}
-		if tag == "script" && (name == "src" || name == "href") {
-			externalScript = true
-		}
-		if (name == "href" || name == "src" || name == "action" || name == "formaction") && strings.HasPrefix(value, "javascript:") {
-			return "a javascript: URL"
-		}
-		if name == "action" || name == "formaction" {
-			return name + " submission target"
-		}
-		if tag == "meta" && name == "http-equiv" && value == "refresh" {
-			metaRefresh = true
-		}
+		check.attribute(name, []byte(attribute.Value))
 	}
-	if metaRefresh {
-		return "a meta refresh"
-	}
-	if tag == "input" && !allowedInputTypes[inputType] {
-		if inputType == "" {
-			inputType = "text"
-		}
-		return fmt.Sprintf("<input type=%q>", inputType)
-	}
-	if tag == "script" {
-		if externalScript {
-			return "an external <script src>"
-		}
-		if !classicScriptType(scriptType) {
-			return fmt.Sprintf("<script type=%q>", scriptType)
-		}
-	}
-	return ""
+	return check.violation()
 }
 
 // strip control characters before titles reach terminals through seol list
@@ -490,35 +486,4 @@ func cleanTitle(value string) string {
 		value = string(runes[:120])
 	}
 	return value
-}
-
-func extractHTMLTitle(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	tokenizer := html.NewTokenizer(io.LimitReader(file, 128<<10))
-	inTitle := false
-	var title strings.Builder
-	for {
-		switch tokenizer.Next() {
-		case html.ErrorToken:
-			return cleanTitle(title.String())
-		case html.StartTagToken:
-			name, _ := tokenizer.TagName()
-			if strings.EqualFold(string(name), "title") {
-				inTitle = true
-			}
-		case html.EndTagToken:
-			name, _ := tokenizer.TagName()
-			if strings.EqualFold(string(name), "title") {
-				return cleanTitle(title.String())
-			}
-		case html.TextToken:
-			if inTitle {
-				title.Write(tokenizer.Text())
-			}
-		}
-	}
 }

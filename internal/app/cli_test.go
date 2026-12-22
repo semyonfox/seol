@@ -201,10 +201,7 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 		t.Fatal(err)
 	}
 	state := mustLoadClientPageState(t)
-	key, err := sourceStateKey(web.URL, source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := pageStateKey(t, web.URL, source)
 	id := state.Pages[key]
 	if id == "" {
 		t.Fatal("source page was not remembered")
@@ -262,10 +259,7 @@ func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
 	if err := UploadCLI([]string{"--quiet", source}); err != nil {
 		t.Fatal(err)
 	}
-	key, err := sourceStateKey(web.URL, source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := pageStateKey(t, web.URL, source)
 	first := mustLoadClientPageState(t).Pages[key]
 	// deleted on the server only, as happens when a page expires
 	if _, err := server.db.Exec(`UPDATE pages SET status='deleted' WHERE id=?`, first); err != nil {
@@ -332,6 +326,15 @@ func TestClientPageStateReadsLegacySourceMappings(t *testing.T) {
 	if state.Pages["key"] != "page-id" || state.History == nil {
 		t.Fatalf("state = %+v", state)
 	}
+}
+
+func pageStateKey(t *testing.T, server, source string) string {
+	t.Helper()
+	canonical, err := canonicalSourcePath(source)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return server + "\n" + canonical
 }
 
 func mustLoadClientPageState(t *testing.T) clientPageState {
