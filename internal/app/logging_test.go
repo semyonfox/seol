@@ -13,7 +13,6 @@ import (
 	"testing"
 )
 
-// Serve installs the redaction, so run it to stop with an already cancelled context
 func captureServiceLog(t *testing.T, s *Server, logs *bytes.Buffer) {
 	t.Helper()
 	previous := log.Writer()
