@@ -165,3 +165,28 @@ func TestRenderCLIWritesStandaloneHTML(t *testing.T) {
 		t.Fatalf("unexpected rendered HTML:\n%s", string(data))
 	}
 }
+
+func TestPublishRefusesFilesReachedThroughLinks(t *testing.T) {
+	outside := t.TempDir()
+	if err := os.WriteFile(filepath.Join(outside, "secret.txt"), []byte("secret"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.Symlink(outside, filepath.Join(dir, "img")); err != nil {
+		t.Skip("symlinks unavailable:", err)
+	}
+	source := filepath.Join(dir, "notes.md")
+	for path, content := range map[string]string{
+		source:                           "![x](img/secret.txt)\n",
+		filepath.Join(dir, "index.html"): "<h1>site</h1>",
+	} {
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for name, upload := range map[string]string{"markdown": source, "directory": dir} {
+		if _, _, err := uploadBody(upload, nil); err == nil || !strings.Contains(err.Error(), "symbolic links") {
+			t.Errorf("%s: published through a symlinked directory, err = %v", name, err)
+		}
+	}
+}

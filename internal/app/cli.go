@@ -300,6 +300,11 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 	if _, err := os.Stat(filepath.Join(path, "index.html")); err != nil {
 		return "", 0, cleanup, errors.New("directory must contain index.html at its root")
 	}
+	root, err := os.OpenRoot(path)
+	if err != nil {
+		return "", 0, cleanup, err
+	}
+	defer root.Close()
 	tmp, err := os.CreateTemp("", "seol-*.zip")
 	if err != nil {
 		return "", 0, cleanup, err
@@ -316,9 +321,6 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 			}
 			return nil
 		}
-		if entry.Type()&os.ModeSymlink != 0 {
-			return fmt.Errorf("symbolic links are not supported: %s", item)
-		}
 		if entry.IsDir() {
 			return nil
 		}
@@ -326,38 +328,7 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 		if err != nil {
 			return err
 		}
-		info, err := entry.Info()
-		if err != nil {
-			return err
-		}
-		if !info.Mode().IsRegular() {
-			return fmt.Errorf("only regular files are supported: %s", item)
-		}
-		in, err := os.Open(item)
-		if err != nil {
-			return err
-		}
-		defer in.Close()
-		// the file could be swapped for a symlink after the walk, so verify the open file
-		opened, err := in.Stat()
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(info, opened) {
-			return fmt.Errorf("file changed while publishing: %s", item)
-		}
-		header, err := zip.FileInfoHeader(opened)
-		if err != nil {
-			return err
-		}
-		header.Name = filepath.ToSlash(rel)
-		header.Method = zip.Deflate
-		out, err := zw.CreateHeader(header)
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(out, in)
-		return err
+		return addFileToZIP(zw, root, filepath.ToSlash(rel))
 	})
 	if err = errors.Join(err, zw.Close(), tmp.Close()); err != nil {
 		os.Remove(tmp.Name())
