@@ -65,12 +65,12 @@ func (e *elementCheck) attribute(name string, raw []byte) {
 		e.metaRefresh = normaliseValue(raw) == "refresh"
 	case "href", "src", "xlink:href":
 		e.externalScript = true
-		if strings.HasPrefix(normaliseValue(raw), "javascript:") {
+		if isJavaScriptURL(raw) {
 			reason = "a javascript: URL"
 		}
 	case "action", "formaction":
 		reason = name + " submission target"
-		if strings.HasPrefix(normaliseValue(raw), "javascript:") {
+		if isJavaScriptURL(raw) {
 			reason = "a javascript: URL"
 		}
 	}
@@ -93,6 +93,28 @@ func (e elementCheck) violation() string {
 }
 
 func normaliseValue(raw []byte) string { return strings.TrimSpace(strings.ToLower(string(raw))) }
+
+// URL parsers trim C0 controls and spaces in front and drop tab and newline anywhere, here and in the prescreen
+func isJavaScriptURL(raw []byte) bool {
+	const scheme = "javascript:"
+	matched := 0
+	for _, c := range raw {
+		if c == '\t' || c == '\n' || c == '\r' || (matched == 0 && c <= ' ') {
+			continue
+		}
+		if c >= 'A' && c <= 'Z' {
+			c += 'a' - 'A'
+		}
+		if c != scheme[matched] {
+			return false
+		}
+		matched++
+		if matched == len(scheme) {
+			return true
+		}
+	}
+	return false
+}
 
 func metaViolation(e elementCheck) string {
 	if e.metaRefresh {
@@ -257,18 +279,21 @@ func containsFoldASCII(haystack []byte, needleLower string) bool {
 		if c != first && c != firstUpper {
 			continue
 		}
-		match := true
-		for j := 1; j < n; j++ {
-			hc := haystack[i+j]
+		j := 1
+		for k := i + 1; j < n && k < len(haystack); k++ {
+			hc := haystack[k]
+			if hc == '\t' || hc == '\n' || hc == '\r' {
+				continue
+			}
 			if hc >= 'A' && hc <= 'Z' {
 				hc += 'a' - 'A'
 			}
 			if hc != needleLower[j] {
-				match = false
 				break
 			}
+			j++
 		}
-		if match {
+		if j == n {
 			return true
 		}
 	}

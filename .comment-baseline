@@ -17,7 +17,7 @@
 12 internal/app/clientstate.go
 23 internal/app/database.go
 3 internal/app/expiry.go
-7 internal/app/htmlpolicy.go
+8 internal/app/htmlpolicy.go
 4 internal/app/landing.go
 2 internal/app/logging_test.go
 2 internal/app/markdown_cli.go
