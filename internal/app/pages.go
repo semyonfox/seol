@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"mime"
 	"net/http"
 	"os"
@@ -228,7 +229,6 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	version := meta.version
 	requestPath := r.PathValue("path")
 	clean := filepath.Clean(filepath.FromSlash(requestPath))
 	if clean == "." {
@@ -238,8 +238,16 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 		writeNotFoundPage(w)
 		return
 	}
-	path := filepath.Join(s.versionPath(id, version), clean)
+	path := filepath.Join(s.versionPath(id, meta.version), clean)
 	file, info, err := openRegular(path)
+	if errors.Is(err, fs.ErrNotExist) {
+		// a replace removes the version this request looked up, so follow the row once
+		if latest, lookupErr := s.refreshServedPage(r.Context(), id); lookupErr == nil && latest.status == "active" && latest.version != meta.version {
+			meta = latest
+			path = filepath.Join(s.versionPath(id, meta.version), clean)
+			file, info, err = openRegular(path)
+		}
+	}
 	if errors.Is(err, errIsDirectory) {
 		if requestPath != "" && !strings.HasSuffix(requestPath, "/") {
 			// relative assets need a trailing slash, but a replacement can turn this into a file
@@ -270,11 +278,11 @@ func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
 	if compressible {
 		w.Header().Add("Vary", "Accept-Encoding")
 		if r.Method == http.MethodGet && r.Header.Get("Range") == "" && acceptsGzip(r.Header.Get("Accept-Encoding")) {
-			serveGzipFile(w, r, file, formatETag(version, info.Size(), info.ModTime().UnixNano(), true))
+			serveGzipFile(w, r, file, formatETag(meta.version, info.Size(), info.ModTime().UnixNano(), true))
 			return
 		}
 	}
-	w.Header().Set("ETag", formatETag(version, info.Size(), info.ModTime().UnixNano(), false))
+	w.Header().Set("ETag", formatETag(meta.version, info.Size(), info.ModTime().UnixNano(), false))
 	http.ServeContent(w, r, path, time.Time{}, file)
 }
 
