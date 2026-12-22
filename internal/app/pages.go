@@ -410,11 +410,6 @@ func writeGonePage(w http.ResponseWriter) {
 </html>`))
 }
 
-func isExpired(value string) bool {
-	expiry, err := time.Parse(time.RFC3339, value)
-	return err == nil && !time.Now().UTC().Before(expiry)
-}
-
 // pin the served types so MIME-dependent policy is consistent even in
 // the Alpine image, which ships without host MIME tables
 func registerContentTypes() {

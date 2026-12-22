@@ -152,12 +152,7 @@ func TestRepeatedInputTypeUsesTheRenderedValue(t *testing.T) {
 		`<input TYPE="RADIO" id="a">`:             false,
 		`<input type=" checkbox " id="a">`:        false,
 	} {
-		dir := t.TempDir()
-		path := filepath.Join(dir, "index.html")
-		if err := os.WriteFile(path, []byte(markup), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		reason, err := passiveHTMLViolation(path)
+		reason, _, err := passiveHTMLViolationReader(strings.NewReader(markup), true)
 		if err != nil {
 			t.Fatal(err)
 		}

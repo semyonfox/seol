@@ -48,10 +48,6 @@ func isCompressibleMediaType(mediaType string) bool {
 	}
 }
 
-func isCompressibleType(contentType string) bool {
-	return isCompressibleMediaType(baseMediaType(contentType))
-}
-
 func acceptsGzip(header string) bool {
 	if header == "" {
 		return false

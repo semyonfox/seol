@@ -39,10 +39,7 @@ func TestPublishMarkdownCompilesAndUpdatesInPlace(t *testing.T) {
 		t.Fatalf("publish markdown: %v", err)
 	}
 	state := mustLoadClientPageState(t)
-	key, err := sourceStateKey(web.URL, source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := pageStateKey(t, web.URL, source)
 	id := state.Pages[key]
 	if id == "" {
 		t.Fatal("markdown source page was not remembered")
@@ -127,10 +124,7 @@ func TestPublishMarkdownBundlesLocalImages(t *testing.T) {
 		t.Fatalf("publish markdown with image: %v", err)
 	}
 	state := mustLoadClientPageState(t)
-	key, err := sourceStateKey(web.URL, source)
-	if err != nil {
-		t.Fatal(err)
-	}
+	key := pageStateKey(t, web.URL, source)
 	id := state.Pages[key]
 
 	resp, err := http.Get(web.URL + "/p/" + id + "/img.png")
