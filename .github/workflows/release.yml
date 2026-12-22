@@ -20,9 +20,7 @@ jobs:
       - uses: actions/setup-node@v7
         with:
           node-version: 22
-      - run: go vet ./...
-      - run: go test -race ./...
-      - run: test -z "$(gofmt -l cmd internal)"
+      - run: make check
       - name: Check the tag matches package.json
         run: |
           pkg=$(node -p "require('./package.json').version")
@@ -30,8 +28,6 @@ jobs:
             echo "tag $GITHUB_REF_NAME does not match package.json $pkg" >&2
             exit 1
           fi
-      - run: npm test
-      - run: npm pack --dry-run
 
   build:
     needs: validate
