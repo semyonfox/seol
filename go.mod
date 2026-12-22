@@ -1,10 +1,8 @@
 module github.com/semyonfox/seol
 
-go 1.27.3
-
-// 1.27.5 includes the GO-2026-6859 HTTP/1 MaxBytesReader fix and latest
-// compiler/runtime improvements for every upload and render.
-toolchain go1.27.5
+// the exact patch release, so an older Go refuses to build instead of shipping
+// known crashes like GO-2026-6859 in MaxBytesReader, which every upload uses
+go 1.27.5
 
 require (
 	github.com/alecthomas/chroma/v2 v2.27.0

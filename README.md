@@ -420,7 +420,8 @@ operational and security logs remain separate.
 
 ## Development
 
-Requires Go 1.26 or newer.
+Requires the Go version in `go.mod`. Bump it there and in the `Dockerfile`, where
+an older image fails the build.
 
 ```bash
 make setup
