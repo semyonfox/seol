@@ -410,3 +410,27 @@ func TestReclaimLeavesLivePageFiles(t *testing.T) {
 		t.Fatalf("reclaim removed a live page's files: %v", err)
 	}
 }
+
+func TestWriteDuringCacheFillIsNotOverwritten(t *testing.T) {
+	var cache pageMetaCache
+	for name, write := range map[string]func(){
+		"replace": func() { cache.delete("page") },
+		"sweep":   cache.clear,
+	} {
+		if _, err := cache.fill("page", func() (cachedPageMeta, error) {
+			write()
+			return cachedPageMeta{status: "active", version: 1}, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		if meta, ok := cache.get("page"); ok {
+			t.Fatalf("%s: a row read before the write was cached: %+v", name, meta)
+		}
+	}
+	if _, err := cache.fill("page", func() (cachedPageMeta, error) { return cachedPageMeta{version: 2}, nil }); err != nil {
+		t.Fatal(err)
+	}
+	if meta, ok := cache.get("page"); !ok || meta.version != 2 {
+		t.Fatalf("undisturbed fill was not cached: %+v %t", meta, ok)
+	}
+}
