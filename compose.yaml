@@ -31,7 +31,10 @@ services:
     image: cloudflare/cloudflared:2026.8.2
     profiles: ["tunnel"]
     restart: unless-stopped
-    command: tunnel --no-autoupdate run --token ${TUNNEL_TOKEN}
+    # cloudflared reads TUNNEL_TOKEN itself, which keeps the token out of the process arguments
+    command: tunnel --no-autoupdate run
+    environment:
+      TUNNEL_TOKEN: ${TUNNEL_TOKEN}
     depends_on:
       seol:
         condition: service_healthy

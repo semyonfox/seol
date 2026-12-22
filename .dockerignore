@@ -3,3 +3,6 @@
 data
 seol
 tools/bench
+dist
+node_modules
+.env.*

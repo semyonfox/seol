@@ -5,7 +5,7 @@
 3 assets/landing.js
 1 assets/seol-icon.svg
 2 assets/seol-logo.svg
-1 compose.yaml
+2 compose.yaml
 1 examples/choices/index.html
 4 go.mod
 8 internal/app/app.go
