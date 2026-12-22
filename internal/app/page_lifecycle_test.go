@@ -167,6 +167,43 @@ func TestRenewedPageSurvivesAStaleExpiryRead(t *testing.T) {
 	}
 }
 
+func TestReadHoldingAReplacedVersionServesTheNewOne(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web := httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>first</h1>"), "")
+	get := func(path string) (int, string) {
+		t.Helper()
+		resp, err := http.Get(web.URL + "/p/" + p.ID + path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body, err := readBody(resp)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return resp.StatusCode, body
+	}
+	get("/")
+
+	if err := os.Rename(s.versionPath(p.ID, 1), s.versionPath(p.ID, 2)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.Exec(`UPDATE pages SET content_version = 2 WHERE id = ?`, p.ID); err != nil {
+		t.Fatal(err)
+	}
+	if status, body := get("/"); status != http.StatusOK || body != "<h1>first</h1>" {
+		t.Fatalf("read during a replace: status = %d body = %q", status, body)
+	}
+	if status, _ := get("/missing.css"); status != http.StatusNotFound {
+		t.Fatalf("missing asset status = %d, want 404", status)
+	}
+}
+
 func TestPageLifecycleRejectsIllegalTransitions(t *testing.T) {
 	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
 	if err != nil {
@@ -408,44 +445,5 @@ func TestReclaimLeavesLivePageFiles(t *testing.T) {
 	s.reclaimPageFiles(p.ID)
 	if _, err := os.Stat(s.versionPath(p.ID, p.ContentVersion)); err != nil {
 		t.Fatalf("reclaim removed a live page's files: %v", err)
-	}
-}
-
-func TestReadHoldingAReplacedVersionServesTheNewOne(t *testing.T) {
-	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	closeTestServer(t, s)
-	web := httptest.NewServer(s.httpServer.Handler)
-	defer web.Close()
-	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>first</h1>"), "")
-	get := func(path string) (int, string) {
-		t.Helper()
-		resp, err := http.Get(web.URL + "/p/" + p.ID + path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		body, err := readBody(resp)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return resp.StatusCode, body
-	}
-	get("/")
-
-	// finish a replace behind the cached row, as a reader sees it when the
-	// replace lands between its row lookup and its file open
-	if err := os.Rename(s.versionPath(p.ID, 1), s.versionPath(p.ID, 2)); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := s.db.Exec(`UPDATE pages SET content_version = 2 WHERE id = ?`, p.ID); err != nil {
-		t.Fatal(err)
-	}
-	if status, body := get("/"); status != http.StatusOK || body != "<h1>first</h1>" {
-		t.Fatalf("read during a replace: status = %d body = %q", status, body)
-	}
-	if status, _ := get("/missing.css"); status != http.StatusNotFound {
-		t.Fatalf("missing asset status = %d, want 404", status)
 	}
 }
