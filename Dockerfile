@@ -6,7 +6,7 @@ COPY . .
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/semyonfox/seol/internal/app.version=${VERSION}" -o /seol ./cmd/seol
 
-FROM alpine:3.22.3
+FROM alpine:3.24.4
 RUN apk add --no-cache ca-certificates && addgroup -S seol && adduser -S -G seol seol
 COPY --from=build /seol /usr/local/bin/seol
 RUN mkdir /data && chown seol:seol /data
