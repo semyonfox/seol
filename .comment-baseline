@@ -19,7 +19,7 @@
 3 internal/app/expiry.go
 4 internal/app/htmlpolicy.go
 4 internal/app/landing.go
-2 internal/app/logging_test.go
+3 internal/app/logging_test.go
 2 internal/app/page_lifecycle_test.go
 12 internal/app/pages.go
 11 internal/app/upload.go

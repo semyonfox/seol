@@ -2,6 +2,8 @@ package app
 
 import (
 	"bytes"
+	"context"
+	"log"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -11,25 +13,44 @@ import (
 	"testing"
 )
 
-func TestRequestLogsOmitPageIdentifiers(t *testing.T) {
-	id := strings.Repeat("a", 22)
-	for path, want := range map[string]string{
-		"/p/" + id + "/":                   "/p/" + redactedID + "/",
-		"/p/" + id + "/assets/site.css":    "/p/" + redactedID + "/assets/site.css",
-		"/api/v1/pages/" + id:              "/api/v1/pages/" + redactedID,
-		"/api/v1/pages/" + id + "/content": "/api/v1/pages/" + redactedID + "/content",
-		"/api/v1/pages":                    "/api/v1/pages",
-		"/health":                          "/health",
-		"/p/not-an-id/":                    "/p/not-an-id/",
-	} {
-		if got := redactPagePath(path); got != want {
-			t.Fatalf("redactPagePath(%q) = %q, want %q", path, got, want)
+// Serve installs the redaction, so run it to stop with an already cancelled context
+func captureServiceLog(t *testing.T, s *Server, logs *bytes.Buffer) {
+	t.Helper()
+	previous := log.Writer()
+	log.SetOutput(logs)
+	t.Cleanup(func() { log.SetOutput(previous) })
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := s.Serve(ctx); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestServiceLogRedactsPageIDsWithoutHelpFromTheCaller(t *testing.T) {
+	s, err := New(Config{ListenAddr: "127.0.0.1:0", DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	var logs bytes.Buffer
+	captureServiceLog(t, s, &logs)
+	id := strings.Repeat("aB3_-", 5)[:22]
+	slog.Error("clean up page files", "page_id", id, "error", &os.PathError{Op: "unlinkat", Path: "/data/pages/" + id, Err: os.ErrPermission})
+	slog.Info("request", "path", "/p/"+id+"/assets/site.css")
+	slog.Info("request", "path", "/p/not-an-id/")
+	got := logs.String()
+	if strings.Contains(got, id) {
+		t.Fatalf("log leaked a page ID:\n%s", got)
+	}
+	for _, want := range []string{"page_id=" + redactedID, "/data/pages/" + redactedID + ": permission", "/p/" + redactedID + "/assets/site.css", "/p/not-an-id/"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("log is missing %q:\n%s", want, got)
 		}
 	}
 }
 
 func TestRequestLogNeverContainsALivePageID(t *testing.T) {
-	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	s, err := New(Config{ListenAddr: "127.0.0.1:0", DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -38,9 +59,7 @@ func TestRequestLogNeverContainsALivePageID(t *testing.T) {
 	defer web.Close()
 
 	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	captureServiceLog(t, s, &logs)
 
 	p := uploadTestFile(t, web.URL, "page.html", []byte("<h1>hi</h1>"), "")
 	resp, err := http.Get(web.URL + "/p/" + p.ID + "/")
@@ -58,7 +77,7 @@ func TestRequestLogNeverContainsALivePageID(t *testing.T) {
 }
 
 func TestCleanupLogOmitsPageIDWhenRemovalFails(t *testing.T) {
-	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
+	s, err := New(Config{ListenAddr: "127.0.0.1:0", DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -79,9 +98,7 @@ func TestCleanupLogOmitsPageIDWhenRemovalFails(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(pagesDir, 0o750) })
 
 	var logs bytes.Buffer
-	previous := slog.Default()
-	slog.SetDefault(slog.New(slog.NewTextHandler(&logs, nil)))
-	t.Cleanup(func() { slog.SetDefault(previous) })
+	captureServiceLog(t, s, &logs)
 
 	s.reclaimPageFiles(p.ID)
 	if _, err := os.Stat(filepath.Join(pagesDir, p.ID)); err != nil {

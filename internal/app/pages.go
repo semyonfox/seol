@@ -181,16 +181,22 @@ func removePageFiles(dataDir, id string) error {
 	return os.RemoveAll(filepath.Join(dataDir, "pages", id))
 }
 
+const pageIDLength = 22
+
 func validID(id string) bool {
-	if len(id) != 22 {
+	if len(id) != pageIDLength {
 		return false
 	}
-	for _, r := range id {
-		if !(r >= 'a' && r <= 'z') && !(r >= 'A' && r <= 'Z') && !(r >= '0' && r <= '9') && r != '-' && r != '_' {
+	for i := range len(id) {
+		if !isIDByte(id[i]) {
 			return false
 		}
 	}
 	return true
+}
+
+func isIDByte(c byte) bool {
+	return c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '-' || c == '_'
 }
 
 func (s *Server) servePage(w http.ResponseWriter, r *http.Request) {
