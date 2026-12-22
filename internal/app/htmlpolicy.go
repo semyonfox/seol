@@ -43,11 +43,6 @@ type treeDocFile struct {
 	isIndex bool
 }
 
-func validatePassiveHTMLTree(root string) error {
-	_, err := validatePassiveHTMLTreeWithTitle(root, "")
-	return err
-}
-
 func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
 	var docs []treeDocFile
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
@@ -128,11 +123,6 @@ func validateTreeDoc(root string, doc treeDocFile) (string, error) {
 		return "", uploadError{400, "ACTIVE_HTML", fmt.Sprintf("%s contains %s; Seol accepts contained HTML only.", filepath.ToSlash(relative), reason)}
 	}
 	return title, nil
-}
-
-func passiveHTMLViolation(path string) (string, error) {
-	reason, _, err := passiveHTMLViolationAndTitle(path, false)
-	return reason, err
 }
 
 var htmlBufReaders = sync.Pool{
@@ -490,35 +480,4 @@ func cleanTitle(value string) string {
 		value = string(runes[:120])
 	}
 	return value
-}
-
-func extractHTMLTitle(path string) string {
-	file, err := os.Open(path)
-	if err != nil {
-		return ""
-	}
-	defer file.Close()
-	tokenizer := html.NewTokenizer(io.LimitReader(file, 128<<10))
-	inTitle := false
-	var title strings.Builder
-	for {
-		switch tokenizer.Next() {
-		case html.ErrorToken:
-			return cleanTitle(title.String())
-		case html.StartTagToken:
-			name, _ := tokenizer.TagName()
-			if strings.EqualFold(string(name), "title") {
-				inTitle = true
-			}
-		case html.EndTagToken:
-			name, _ := tokenizer.TagName()
-			if strings.EqualFold(string(name), "title") {
-				return cleanTitle(title.String())
-			}
-		case html.TextToken:
-			if inTitle {
-				title.Write(tokenizer.Text())
-			}
-		}
-	}
 }

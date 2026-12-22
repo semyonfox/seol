@@ -238,14 +238,6 @@ func lockFile(path string) (func(), error) {
 	}
 }
 
-func sourceStateKey(server, source string) (string, error) {
-	absolute, err := canonicalSourcePath(source)
-	if err != nil {
-		return "", err
-	}
-	return strings.TrimRight(server, "/") + "\n" + absolute, nil
-}
-
 func canonicalSourcePath(source string) (string, error) {
 	absolute, err := filepath.Abs(source)
 	if err != nil {

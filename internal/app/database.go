@@ -304,15 +304,6 @@ func (s *Server) versionPath(id string, version int) string {
 
 // a crash before recording a new version can leave it on disk. Sweep
 // unreferenced versions so they cannot obstruct later replacements (ADR-0001)
-func (s *Server) sweepOrphanedPages() {
-	entries, err := os.ReadDir(s.pagesDir)
-	if err != nil {
-		slog.Error("read pages directory", "error", err)
-		return
-	}
-	s.sweepOrphanedEntries(s.pagesDir, entries)
-}
-
 func (s *Server) sweepOrphanedEntries(root string, entries []os.DirEntry) {
 	activeVersions, err := s.activePageVersions()
 	if err != nil {
@@ -412,15 +403,6 @@ const legacyStagingPrefix = ".upload-"
 const stagingGrace = time.Hour
 
 // a crash can leave staging files behind before request cleanup runs
-func (s *Server) sweepStaging() {
-	entries, err := os.ReadDir(s.pagesDir)
-	if err != nil {
-		slog.Error("read staging directory", "error", err)
-		return
-	}
-	s.sweepStagingEntries(s.pagesDir, entries)
-}
-
 func (s *Server) sweepStagingEntries(root string, entries []os.DirEntry) {
 	cutoff := time.Now().Add(-stagingGrace)
 	for _, entry := range entries {

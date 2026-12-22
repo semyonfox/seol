@@ -419,7 +419,7 @@ func TestSweepReclaimsOrphanedStagingEntries(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	s.sweepStaging()
+	s.cleanupExpired()
 
 	if _, err := os.Stat(legacy); !os.IsNotExist(err) {
 		t.Fatalf("staging directory from an earlier version survived: %v", err)
