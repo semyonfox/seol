@@ -21,7 +21,6 @@
 4 internal/app/landing.go
 2 internal/app/logging_test.go
 2 internal/app/page_lifecycle_test.go
-2 internal/app/pagecache.go
 12 internal/app/pages.go
 11 internal/app/upload.go
 3 scripts/seol.js

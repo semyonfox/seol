@@ -35,8 +35,7 @@ func (c *pageMetaCache) get(id string) (cachedPageMeta, bool) {
 	return v.(cachedPageMeta), true
 }
 
-// fill is the only way in. A write that lands during read moves the epoch, so
-// the row read before it is returned to this caller but never cached
+// ADR-0001
 func (c *pageMetaCache) fill(id string, read func() (cachedPageMeta, error)) (cachedPageMeta, error) {
 	c.mu.Lock()
 	epoch := c.epoch
