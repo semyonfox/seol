@@ -158,8 +158,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 	if err != nil {
 		return upload, uploadError{400, "INVALID_REQUEST", "Send the upload as multipart/form-data."}
 	}
-	staging := s.pagesDir
-	upload.dir, err = os.MkdirTemp(staging, stagingPrefix)
+	upload.dir, err = os.MkdirTemp(s.pagesDir, stagingPrefix)
 	if err != nil {
 		return upload, err
 	}
@@ -202,7 +201,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 				upload.files = 1
 			case ".zip":
 				// stage the ZIP beside the output directory so entries cannot collide with it
-				staged, err := os.CreateTemp(staging, stagingPrefix+"*.zip")
+				staged, err := os.CreateTemp(s.pagesDir, stagingPrefix+"*.zip")
 				if err != nil {
 					return upload, err
 				}
@@ -249,7 +248,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 		if info, err := os.Lstat(index); err != nil || !info.Mode().IsRegular() {
 			return upload, uploadError{400, "INDEX_REQUIRED", "Archive must contain an index.html file at its root."}
 		}
-		extractedTitle, err = validatePassiveHTMLTreeWithTitle(upload.dir, index)
+		extractedTitle, err = validatePassiveHTMLTree(upload.dir, index)
 	} else {
 		extractedTitle, err = validateTreeDoc(upload.dir, treeDocFile{path: index, kind: "html", isIndex: true})
 	}

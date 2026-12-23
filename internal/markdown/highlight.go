@@ -112,9 +112,6 @@ func preRenderCodeBlocks(doc ast.Node, source []byte, disableMermaid bool) []str
 		}
 		return ast.WalkContinue, nil
 	})
-	if len(blocks) == 0 {
-		return nil
-	}
 
 	mermaidIndex := make([]int, len(blocks))
 	seq := 0
@@ -126,27 +123,21 @@ func preRenderCodeBlocks(doc ast.Node, source []byte, disableMermaid bool) []str
 	}
 
 	results := make([]preRenderedBlock, len(blocks))
-	if len(blocks) == 1 {
-		results[0] = renderSingleCodeBlock(blocks[0], source, mermaidIndex[0], disableMermaid)
-	} else {
-		workers := min(len(blocks), runtime.GOMAXPROCS(0))
-		jobs := make(chan int, len(blocks))
-		for i := range blocks {
-			jobs <- i
-		}
-		close(jobs)
-		var wg sync.WaitGroup
-		wg.Add(workers)
-		for range workers {
-			go func() {
-				defer wg.Done()
-				for i := range jobs {
-					results[i] = renderSingleCodeBlock(blocks[i], source, mermaidIndex[i], disableMermaid)
-				}
-			}()
-		}
-		wg.Wait()
+	workers := min(len(blocks), runtime.GOMAXPROCS(0))
+	jobs := make(chan int, len(blocks))
+	for i := range blocks {
+		jobs <- i
 	}
+	close(jobs)
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Go(func() {
+			for i := range jobs {
+				results[i] = renderSingleCodeBlock(blocks[i], source, mermaidIndex[i], disableMermaid)
+			}
+		})
+	}
+	wg.Wait()
 
 	var warnings []string
 	for i, fb := range blocks {

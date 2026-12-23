@@ -175,11 +175,11 @@ func (s *Server) updatePage(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, updated)
 }
 
-func removePageFiles(dataDir, id string) error {
+func (s *Server) removePageFiles(id string) error {
 	if !validID(id) {
 		return errors.New("invalid page id")
 	}
-	return os.RemoveAll(filepath.Join(dataDir, "pages", id))
+	return os.RemoveAll(filepath.Join(s.pagesDir, id))
 }
 
 const pageIDLength = 22
@@ -308,14 +308,7 @@ func formatETag(version int, size, modNano int64, gz bool) string {
 }
 
 func contentTypeForPath(path string) string {
-	ext := filepath.Ext(path)
-	for i := 0; i < len(ext); i++ {
-		if ext[i] >= 'A' && ext[i] <= 'Z' {
-			ext = strings.ToLower(ext)
-			break
-		}
-	}
-	if ct := mime.TypeByExtension(ext); ct != "" {
+	if ct := mime.TypeByExtension(strings.ToLower(filepath.Ext(path))); ct != "" {
 		return ct
 	}
 	return "application/octet-stream"

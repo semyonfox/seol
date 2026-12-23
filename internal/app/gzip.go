@@ -22,13 +22,7 @@ var gzipWriterPool = sync.Pool{
 
 func baseMediaType(contentType string) string {
 	mediaType, _, _ := strings.Cut(contentType, ";")
-	mediaType = strings.TrimSpace(mediaType)
-	for i := 0; i < len(mediaType); i++ {
-		if mediaType[i] >= 'A' && mediaType[i] <= 'Z' {
-			return strings.ToLower(mediaType)
-		}
-	}
-	return mediaType
+	return strings.ToLower(strings.TrimSpace(mediaType))
 }
 
 func isCompressibleMediaType(mediaType string) bool {
@@ -49,26 +43,21 @@ func isCompressibleMediaType(mediaType string) bool {
 }
 
 func acceptsGzip(header string) bool {
-	if header == "" {
-		return false
-	}
 	for header != "" {
 		var part string
 		part, header, _ = strings.Cut(header, ",")
-		encoding, params, hasParams := strings.Cut(part, ";")
+		encoding, params, _ := strings.Cut(part, ";")
 		if !strings.EqualFold(strings.TrimSpace(encoding), "gzip") {
 			continue
 		}
-		if hasParams {
-			for params != "" {
-				var param string
-				param, params, _ = strings.Cut(params, ";")
-				k, v, ok := strings.Cut(param, "=")
-				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
-					qv := strings.TrimSpace(v)
-					if qv == "0" || qv == "0.0" || qv == "0.00" || qv == "0.000" {
-						return false
-					}
+		for params != "" {
+			var param string
+			param, params, _ = strings.Cut(params, ";")
+			k, v, _ := strings.Cut(param, "=")
+			if strings.EqualFold(strings.TrimSpace(k), "q") {
+				switch strings.TrimSpace(v) {
+				case "0", "0.0", "0.00", "0.000":
+					return false
 				}
 			}
 		}

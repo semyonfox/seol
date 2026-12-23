@@ -338,13 +338,8 @@ func (s *Server) Serve(ctx context.Context) error {
 
 func (s *Server) auth(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
-		auth := r.Header.Get("Authorization")
-		if !strings.HasPrefix(auth, "Bearer ") {
-			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "A valid bearer token is required.")
-			return
-		}
-		got := strings.TrimPrefix(auth, "Bearer ")
-		if len(got) != len(s.uploadToken) || subtle.ConstantTimeCompare([]byte(got), s.uploadToken) != 1 {
+		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+		if !ok || subtle.ConstantTimeCompare([]byte(got), s.uploadToken) != 1 {
 			writeError(w, http.StatusUnauthorized, "UNAUTHORIZED", "A valid bearer token is required.")
 			return
 		}

@@ -236,8 +236,8 @@ func (s *Server) cleanupExpired() {
 		slog.Error("read pages directory", "error", err)
 		return
 	}
-	s.sweepStagingEntries(s.pagesDir, entries)
-	s.sweepOrphanedEntries(s.pagesDir, entries)
+	s.sweepStagingEntries(entries)
+	s.sweepOrphanedEntries(entries)
 }
 
 // skip reclaimed rows so the sweep does not revisit all past uploads
@@ -271,7 +271,7 @@ func (s *Server) reclaimPageFiles(id string) {
 		}
 		return
 	}
-	if err := removePageFiles(s.cfg.DataDir, id); err != nil {
+	if err := s.removePageFiles(id); err != nil {
 		slog.Error("clean up page files", "page_id", id, "error", err)
 		return
 	}
@@ -297,9 +297,6 @@ func (s *Server) expireIfDue(id string) bool {
 }
 
 func versionDirName(version int) string {
-	if version == 1 {
-		return "v1"
-	}
 	return "v" + strconv.Itoa(version)
 }
 
@@ -309,7 +306,7 @@ func (s *Server) versionPath(id string, version int) string {
 
 // a crash before recording a new version can leave it on disk. Sweep
 // unreferenced versions so they cannot obstruct later replacements (ADR-0001)
-func (s *Server) sweepOrphanedEntries(root string, entries []os.DirEntry) {
+func (s *Server) sweepOrphanedEntries(entries []os.DirEntry) {
 	activeVersions, err := s.activePageVersions()
 	if err != nil {
 		slog.Error("list active page versions", "error", err)
@@ -320,10 +317,10 @@ func (s *Server) sweepOrphanedEntries(root string, entries []os.DirEntry) {
 			continue
 		}
 		id := entry.Name()
-		if currentVer, ok := activeVersions[id]; ok && s.onlyCurrentVersion(root, id, currentVer) {
+		if currentVer, ok := activeVersions[id]; ok && s.onlyCurrentVersion(id, currentVer) {
 			continue
 		}
-		s.sweepPageDir(root, id)
+		s.sweepPageDir(id)
 	}
 }
 
@@ -345,8 +342,8 @@ func (s *Server) activePageVersions() (map[string]int, error) {
 	return versions, rows.Err()
 }
 
-func (s *Server) onlyCurrentVersion(root, id string, version int) bool {
-	entries, err := os.ReadDir(filepath.Join(root, id))
+func (s *Server) onlyCurrentVersion(id string, version int) bool {
+	entries, err := os.ReadDir(filepath.Join(s.pagesDir, id))
 	if err != nil || len(entries) != 1 {
 		return false
 	}
@@ -360,17 +357,17 @@ func settled(path string) bool {
 	return err == nil && info.ModTime().Before(time.Now().Add(-stagingGrace))
 }
 
-func (s *Server) sweepPageDir(root, id string) {
+func (s *Server) sweepPageDir(id string) {
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
 	var status string
 	var version int
 	err := s.db.QueryRow(`SELECT status, content_version FROM pages WHERE id = ?`, id).Scan(&status, &version)
 	if errors.Is(err, sql.ErrNoRows) {
-		if !settled(filepath.Join(root, id)) {
+		if !settled(filepath.Join(s.pagesDir, id)) {
 			return
 		}
-		if err := os.RemoveAll(filepath.Join(root, id)); err != nil {
+		if err := os.RemoveAll(filepath.Join(s.pagesDir, id)); err != nil {
 			slog.Error("sweep orphaned page", "page_id", id, "error", err)
 		}
 		return
@@ -382,17 +379,17 @@ func (s *Server) sweepPageDir(root, id string) {
 	if status != "active" {
 		return
 	}
-	versions, err := os.ReadDir(filepath.Join(root, id))
+	versions, err := os.ReadDir(filepath.Join(s.pagesDir, id))
 	if err != nil {
 		slog.Error("read page versions", "page_id", id, "error", err)
 		return
 	}
-	current := filepath.Base(s.versionPath(id, version))
+	current := versionDirName(version)
 	for _, entry := range versions {
-		if entry.Name() == current || !settled(filepath.Join(root, id, entry.Name())) {
+		if entry.Name() == current || !settled(filepath.Join(s.pagesDir, id, entry.Name())) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(root, id, entry.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(s.pagesDir, id, entry.Name())); err != nil {
 			slog.Error("sweep stale page version", "page_id", id, "error", err)
 		}
 	}
@@ -408,7 +405,7 @@ const legacyStagingPrefix = ".upload-"
 const stagingGrace = time.Hour
 
 // a crash can leave staging files behind before request cleanup runs
-func (s *Server) sweepStagingEntries(root string, entries []os.DirEntry) {
+func (s *Server) sweepStagingEntries(entries []os.DirEntry) {
 	cutoff := time.Now().Add(-stagingGrace)
 	for _, entry := range entries {
 		if !strings.HasPrefix(entry.Name(), stagingPrefix) && !strings.HasPrefix(entry.Name(), legacyStagingPrefix) {
@@ -418,7 +415,7 @@ func (s *Server) sweepStagingEntries(root string, entries []os.DirEntry) {
 		if err != nil || info.ModTime().After(cutoff) {
 			continue
 		}
-		if err := os.RemoveAll(filepath.Join(root, entry.Name())); err != nil {
+		if err := os.RemoveAll(filepath.Join(s.pagesDir, entry.Name())); err != nil {
 			slog.Error("sweep staging entry", "name", entry.Name(), "error", err)
 		}
 	}

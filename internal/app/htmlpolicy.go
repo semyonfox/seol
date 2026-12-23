@@ -146,7 +146,7 @@ type treeDocFile struct {
 	isIndex bool
 }
 
-func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
+func validatePassiveHTMLTree(root, indexPath string) (string, error) {
 	var docs []treeDocFile
 	err := filepath.WalkDir(root, func(path string, entry os.DirEntry, walkErr error) error {
 		if walkErr != nil {
@@ -162,18 +162,12 @@ func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
 		docs = append(docs, treeDocFile{
 			path:    path,
 			kind:    kind,
-			isIndex: indexPath != "" && path == indexPath,
+			isIndex: path == indexPath,
 		})
 		return nil
 	})
 	if err != nil {
 		return "", err
-	}
-	if len(docs) == 0 {
-		return "", nil
-	}
-	if len(docs) == 1 {
-		return validateTreeDoc(root, docs[0])
 	}
 	type docResult struct {
 		title string
@@ -187,15 +181,13 @@ func validatePassiveHTMLTreeWithTitle(root, indexPath string) (string, error) {
 	}
 	close(jobs)
 	var wg sync.WaitGroup
-	wg.Add(workers)
 	for range workers {
-		go func() {
-			defer wg.Done()
+		wg.Go(func() {
 			for i := range jobs {
 				title, err := validateTreeDoc(root, docs[i])
 				results[i] = docResult{title: title, err: err}
 			}
-		}()
+		})
 	}
 	wg.Wait()
 	var indexTitle string
@@ -245,22 +237,6 @@ func passiveHTMLViolationAndTitle(path string, wantTitle bool) (string, string, 
 		htmlBufReaders.Put(br)
 	}()
 	return passiveHTMLViolationReader(br, wantTitle)
-}
-
-func equalFoldASCII(b []byte, lower string) bool {
-	if len(b) != len(lower) {
-		return false
-	}
-	for i := 0; i < len(b); i++ {
-		c := b[i]
-		if c >= 'A' && c <= 'Z' {
-			c += 'a' - 'A'
-		}
-		if c != lower[i] {
-			return false
-		}
-	}
-	return true
 }
 
 func containsFoldASCII(haystack []byte, needleLower string) bool {
@@ -370,7 +346,7 @@ func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, er
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
 		}
-		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !hasTagRule(rawName) && (gotTitle || !equalFoldASCII(rawName, "title")) {
+		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !hasTagRule(rawName) && (gotTitle || !strings.EqualFold(string(rawName), "title")) {
 			if bytes.IndexByte(rawAttrs, '&') < 0 && !containsFoldASCII(rawAttrs, "action") && !containsFoldASCII(rawAttrs, "javascript:") {
 				continue
 			}
