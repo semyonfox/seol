@@ -65,7 +65,9 @@ func openDatabase(path string) (*sql.DB, error) {
 		content_version INTEGER NOT NULL DEFAULT 1,
 		ttl_seconds INTEGER NOT NULL DEFAULT 86400,
 		files_removed INTEGER NOT NULL DEFAULT 0,
-		publisher_id TEXT NOT NULL DEFAULT ''
+		publisher_id TEXT NOT NULL DEFAULT '',
+		publish_key TEXT,
+		publish_digest TEXT
 	)`)
 	if err != nil {
 		db.Close()
@@ -104,6 +106,8 @@ func migratePages(db *sql.DB) error {
 		{"ttl_seconds", "ttl_seconds INTEGER NOT NULL DEFAULT 86400", `UPDATE pages SET ttl_seconds = MIN(604800, MAX(1, CAST((julianday(expires_at) - julianday(created_at)) * 86400 AS INTEGER))) WHERE expires_at IS NOT NULL`},
 		{"files_removed", "files_removed INTEGER NOT NULL DEFAULT 0", ""},
 		{"publisher_id", "publisher_id TEXT NOT NULL DEFAULT ''", ""},
+		{"publish_key", "publish_key TEXT", ""},
+		{"publish_digest", "publish_digest TEXT", ""},
 	} {
 		if columns[migration.name] {
 			continue
@@ -157,6 +161,7 @@ var pageIndexes = []string{
 	`CREATE INDEX IF NOT EXISTS idx_pages_active_expires ON pages(expires_at) WHERE status = 'active' AND expires_at IS NOT NULL`,
 	`CREATE INDEX IF NOT EXISTS idx_pages_unreclaimed ON pages(id) WHERE status IN ('expired', 'deleted') AND files_removed = 0`,
 	`CREATE INDEX IF NOT EXISTS idx_pages_active_versions ON pages(id, content_version) WHERE status = 'active'`,
+	`CREATE UNIQUE INDEX IF NOT EXISTS idx_pages_publish_key ON pages(publisher_id, publish_key) WHERE publish_key IS NOT NULL`,
 }
 
 func pageColumnNames(tx *sql.Tx) (map[string]bool, error) {

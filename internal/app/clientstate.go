@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"crypto/rand"
 	"crypto/sha256"
 	"encoding/json"
 	"errors"
@@ -153,6 +154,8 @@ func writePrivateFile(path string, content []byte) error {
 type clientPageState struct {
 	Pages   map[string]string          `json:"pages"`
 	History map[string]clientPageEntry `json:"history"`
+	// one key per source whose first publish has no saved result yet
+	PendingKeys map[string]string `json:"pending_keys,omitempty"`
 }
 
 // a page follows one source. the server matters because a restored copy knows the same IDs
@@ -228,6 +231,20 @@ func loadClientPageState() (clientPageState, error) {
 		}
 	}
 	return state, nil
+}
+
+// saved before the upload, so a retry sends the same key after a lost reply or a kill
+func pendingPublishKey(stateKey string) (key string, err error) {
+	err = updateClientPageState(func(state *clientPageState) {
+		if key = state.PendingKeys[stateKey]; key == "" {
+			key = rand.Text()
+			if state.PendingKeys == nil {
+				state.PendingKeys = make(map[string]string)
+			}
+			state.PendingKeys[stateKey] = key
+		}
+	})
+	return key, err
 }
 
 // reload under the lock so concurrent publishers keep each other's entries

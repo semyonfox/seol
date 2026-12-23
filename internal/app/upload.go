@@ -3,9 +3,11 @@ package app
 import (
 	"archive/zip"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/base64"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -27,9 +29,15 @@ type preparedUpload struct {
 	filename  string
 	title     string
 	expiresIn string
+	digest    string
 }
 
 func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
+	key := r.Header.Get(publishKeyHeader)
+	if !validPublishKey(key) {
+		writeError(w, http.StatusBadRequest, "INVALID_PUBLISH_KEY", "A publish key is at most 255 visible ASCII characters without spaces.")
+		return
+	}
 	upload, err := s.receiveUpload(w, r)
 	if err != nil {
 		writeUploadError(w, err)
@@ -53,6 +61,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 
 	s.contentMu.Lock()
 	defer s.contentMu.Unlock()
+	if key != "" && s.replayPublish(w, key, upload.digest) {
+		return
+	}
 	root := filepath.Join(s.pagesDir, id)
 	if err := os.Mkdir(root, 0o750); err != nil {
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not prepare page.")
@@ -65,9 +76,9 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 	}
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
-	created, err := s.scanPage(s.db.QueryRow(`INSERT INTO pages(id,title,status,created_at,updated_at,expires_at,size_bytes,file_count,content_version,ttl_seconds,publisher_id)
-		VALUES(?,?,'active',?,?,?,?,?,1,?,?) RETURNING `+pageColumns,
-		id, title, nowStr, nowStr, expiresAt(ttl, now), upload.size, upload.files, ttlSeconds(ttl), s.publisherID))
+	created, err := s.scanPage(s.db.QueryRow(`INSERT INTO pages(id,title,status,created_at,updated_at,expires_at,size_bytes,file_count,content_version,ttl_seconds,publisher_id,publish_key,publish_digest)
+		VALUES(?,?,'active',?,?,?,?,?,1,?,?,NULLIF(?,''),NULLIF(?,'')) RETURNING `+pageColumns,
+		id, title, nowStr, nowStr, expiresAt(ttl, now), upload.size, upload.files, ttlSeconds(ttl), s.publisherID, key, upload.digest))
 	if err != nil {
 		_ = os.RemoveAll(root)
 		writeError(w, http.StatusInternalServerError, "INTERNAL", "Could not record page.")
@@ -163,6 +174,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 	}()
 
 	formTitle, haveFile := "", false
+	keyed, fileSum := r.Header.Get(publishKeyHeader) != "", sha256.New()
 	for {
 		part, err := reader.NextPart()
 		if errors.Is(err, io.EOF) {
@@ -178,9 +190,13 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 			}
 			haveFile = true
 			upload.filename = part.FileName()
+			var file io.Reader = part
+			if keyed {
+				file = io.TeeReader(part, fileSum)
+			}
 			switch strings.ToLower(filepath.Ext(upload.filename)) {
 			case ".html", ".htm":
-				if upload.size, err = copyLimited(filepath.Join(upload.dir, "index.html"), part, s.cfg.MaxUpload); err != nil {
+				if upload.size, err = copyLimited(filepath.Join(upload.dir, "index.html"), file, s.cfg.MaxUpload); err != nil {
 					return upload, requestBodyError(err)
 				}
 				upload.files = 1
@@ -191,7 +207,7 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 					return upload, err
 				}
 				archivePath = staged.Name()
-				if _, err := copyInto(staged, part, s.cfg.MaxUpload); err != nil {
+				if _, err := copyInto(staged, file, s.cfg.MaxUpload); err != nil {
 					return upload, requestBodyError(err)
 				}
 			default:
@@ -211,6 +227,10 @@ func (s *Server) receiveUpload(w http.ResponseWriter, r *http.Request) (upload p
 	}
 	if !haveFile {
 		return upload, uploadError{400, "FILE_REQUIRED", "An HTML or ZIP file is required."}
+	}
+	if keyed {
+		request := fmt.Sprintf("%x %q %q %q", fileSum.Sum(nil), upload.filename, formTitle, upload.expiresIn)
+		upload.digest = fmt.Sprintf("%x", sha256.Sum256([]byte(request)))
 	}
 	if archivePath != "" {
 		archive, err := zip.OpenReader(archivePath)

@@ -150,18 +150,22 @@ func uploadCommand(method, id string, args []string) error {
 	if err != nil {
 		return err
 	}
-	endpointFor := func(method, id string) (string, error) {
-		if method == http.MethodPost {
-			return pagesEndpoint, nil
+	if method == http.MethodPut {
+		if id, err = pathSafeID(id); err != nil {
+			return err
 		}
-		safeID, err := pathSafeID(id)
-		return pagesEndpoint + "/" + safeID + "/content", err
 	}
-	endpoint, err := endpointFor(method, id)
-	if err != nil {
-		return err
+	send := func() (int, []byte, error) {
+		if method == http.MethodPut {
+			return sendUpload(method, pagesEndpoint+"/"+id+"/content", *flags.token, "", body, contentType)
+		}
+		key, err := pendingPublishKey(stateKey)
+		if err != nil {
+			return 0, nil, fmt.Errorf("nothing was published because local source state cannot be written: %w", err)
+		}
+		return sendUpload(method, pagesEndpoint, *flags.token, key, body, contentType)
 	}
-	status, responseBody, err := sendUpload(method, endpoint, *flags.token, body, contentType)
+	status, responseBody, err := send()
 	if err != nil {
 		return err
 	}
@@ -169,7 +173,21 @@ func uploadCommand(method, id string, args []string) error {
 		// publishing a source should give it a working link again
 		fmt.Fprintln(os.Stderr, "The page remembered for this source has expired or was deleted, so a new page was created.")
 		method = http.MethodPost
-		if status, responseBody, err = sendUpload(method, pagesEndpoint, *flags.token, body, contentType); err != nil {
+		if status, responseBody, err = send(); err != nil {
+			return err
+		}
+	}
+	if created := earlierPublish(status, responseBody); method == http.MethodPost && created != "" {
+		// the source changed after a publish whose reply was lost. remember that page
+		// first, because replacing it spends the key
+		if err := updateClientPageState(func(state *clientPageState) {
+			state.Pages[stateKey] = created
+			delete(state.PendingKeys, stateKey)
+		}); err != nil {
+			return err
+		}
+		method, id = http.MethodPut, created
+		if status, responseBody, err = send(); err != nil {
 			return err
 		}
 	}
@@ -191,6 +209,9 @@ func uploadCommand(method, id string, args []string) error {
 	err = updateClientPageState(func(state *clientPageState) {
 		unlinked = state.unlinkPage(server, p.ID, stateKey)
 		state.Pages[stateKey] = p.ID
+		if method == http.MethodPost {
+			delete(state.PendingKeys, stateKey)
+		}
 		state.History[stateKey] = clientPageEntry{
 			ID:          p.ID,
 			URL:         p.URL,
@@ -222,14 +243,25 @@ func uploadCommand(method, id string, args []string) error {
 	return nil
 }
 
+type errorReply struct {
+	Error struct {
+		Code   string `json:"code"`
+		PageID string `json:"page_id"`
+	} `json:"error"`
+}
+
 // a proxy answers its own 404 while Seol restarts, and the page is still there
 func pageGone(status int, body []byte) bool {
-	var reply struct {
-		Error struct {
-			Code string `json:"code"`
-		} `json:"error"`
-	}
+	var reply errorReply
 	return status == http.StatusNotFound && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "NOT_FOUND"
+}
+
+func earlierPublish(status int, body []byte) string {
+	var reply errorReply
+	if status != http.StatusConflict || json.Unmarshal(body, &reply) != nil || reply.Error.Code != keyReusedCode || !validID(reply.Error.PageID) {
+		return ""
+	}
+	return reply.Error.PageID
 }
 
 // uploadBody builds the multipart request once, so a retry can resend it.
@@ -295,13 +327,16 @@ func uploadBody(source string, fields map[string]string) ([]byte, string, error)
 	return body.Bytes(), writer.FormDataContentType(), nil
 }
 
-func sendUpload(method, endpoint, token string, body []byte, contentType string) (int, []byte, error) {
+func sendUpload(method, endpoint, token, publishKey string, body []byte, contentType string) (int, []byte, error) {
 	req, err := http.NewRequest(method, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
 	req.Header.Set("Authorization", "Bearer "+token)
+	if publishKey != "" {
+		req.Header.Set(publishKeyHeader, publishKey)
+	}
 	resp, err := uploadHTTPClient.Do(req)
 	if err != nil {
 		return 0, nil, lostReply(method, err)
@@ -311,13 +346,13 @@ func sendUpload(method, endpoint, token string, body []byte, contentType string)
 	return resp.StatusCode, responseBody, lostReply(method, err)
 }
 
-// only the reply carries a new page's ID, so repeating the publish can duplicate it
+// older servers ignore the publish key, so publishing again there makes a second page
 func lostReply(method string, err error) error {
 	var network *net.OpError
 	if err == nil || method != http.MethodPost || (errors.As(err, &network) && network.Op == "dial") {
 		return err
 	}
-	return fmt.Errorf("the server may have created the page but its reply was lost. check seol list before publishing again, and use seol replace PAGE_ID if it is there: %w", err)
+	return fmt.Errorf("the server may have created the page but its reply was lost. publish the same source again within a day to get it back. a server older than this CLI makes a second page, so check seol list there first: %w", err)
 }
 
 // omit hidden directory entries so .env files and Git metadata stay out of public uploads
