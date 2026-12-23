@@ -9,13 +9,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log"
-	"log/slog"
 	"net/http"
 	"os"
 	"path/filepath"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -26,122 +23,7 @@ import (
 
 var version = "dev"
 
-const (
-	defaultMaxUpload        = 10 << 20
-	defaultMaxExtracted     = 50 << 20
-	defaultMaxFiles         = 100
-	defaultUploadsPerMinute = 5
-	defaultMaxConcurrent    = 2
-	defaultExpiry           = 24 * time.Hour
-	defaultMaxExpiry        = 7 * 24 * time.Hour
-	defaultCleanupInterval  = time.Minute
-)
-
-type Config struct {
-	ListenAddr        string
-	DataDir           string
-	PublicBaseURL     string
-	UploadToken       string
-	MaxUpload         int64
-	MaxExtracted      int64
-	MaxFiles          int
-	UploadsPerMinute  int
-	MaxConcurrent     int
-	TrustProxyHeaders bool
-	DefaultExpiry     time.Duration
-	MaxExpiry         time.Duration
-	CleanupInterval   time.Duration
-	TelemetryEnabled  bool
-	TelemetryEndpoint string
-}
-
 func Version() string { return version }
-
-func ConfigFromEnv() (Config, error) {
-	c := Config{
-		ListenAddr:        env("SEOL_LISTEN_ADDR", ":8080"),
-		DataDir:           env("SEOL_DATA_DIR", "./data"),
-		PublicBaseURL:     strings.TrimRight(env("SEOL_PUBLIC_BASE_URL", "http://localhost:8080"), "/"),
-		UploadToken:       os.Getenv("SEOL_TOKEN"),
-		CleanupInterval:   defaultCleanupInterval,
-		TelemetryEndpoint: os.Getenv("SEOL_TELEMETRY_ENDPOINT"),
-	}
-	var err error
-	if c.TelemetryEnabled, err = envBool("SEOL_TELEMETRY_ENABLED", false); err != nil {
-		return Config{}, err
-	}
-	if c.MaxUpload, err = envInt64("SEOL_MAX_UPLOAD_BYTES", defaultMaxUpload); err != nil {
-		return Config{}, err
-	}
-	if c.MaxExtracted, err = envInt64("SEOL_MAX_EXTRACTED_BYTES", defaultMaxExtracted); err != nil {
-		return Config{}, err
-	}
-	maxFiles, err := envInt64("SEOL_MAX_FILES", defaultMaxFiles)
-	if err != nil {
-		return Config{}, err
-	}
-	uploadsPerMinute, err := envInt64("SEOL_UPLOADS_PER_MINUTE", defaultUploadsPerMinute)
-	if err != nil {
-		return Config{}, err
-	}
-	maxConcurrent, err := envInt64("SEOL_MAX_CONCURRENT_UPLOADS", defaultMaxConcurrent)
-	if err != nil {
-		return Config{}, err
-	}
-	c.MaxFiles = int(maxFiles)
-	c.UploadsPerMinute = int(uploadsPerMinute)
-	c.MaxConcurrent = int(maxConcurrent)
-	if c.TrustProxyHeaders, err = envBool("SEOL_TRUST_PROXY_HEADERS", false); err != nil {
-		return Config{}, err
-	}
-	if c.DefaultExpiry, err = parseExpiry(env("SEOL_DEFAULT_EXPIRY", formatExpiry(defaultExpiry))); err != nil {
-		return Config{}, fmt.Errorf("SEOL_DEFAULT_EXPIRY: %w", err)
-	}
-	if c.MaxExpiry, err = parseExpiry(env("SEOL_MAX_EXPIRY", formatExpiry(defaultMaxExpiry))); err != nil {
-		return Config{}, fmt.Errorf("SEOL_MAX_EXPIRY: %w", err)
-	}
-	if c.UploadToken == "" {
-		return Config{}, errors.New("SEOL_TOKEN is required")
-	}
-	if len(c.UploadToken) < 32 {
-		return Config{}, errors.New("SEOL_TOKEN must be at least 32 characters")
-	}
-	if err := validateConfig(c); err != nil {
-		return Config{}, err
-	}
-	return c, nil
-}
-
-func env(name, fallback string) string {
-	if value := os.Getenv(name); value != "" {
-		return value
-	}
-	return fallback
-}
-
-func envInt64(name string, fallback int64) (int64, error) {
-	value := os.Getenv(name)
-	if value == "" {
-		return fallback, nil
-	}
-	parsed, err := strconv.ParseInt(value, 10, 64)
-	if err != nil {
-		return 0, fmt.Errorf("%s: use an integer", name)
-	}
-	return parsed, nil
-}
-
-func envBool(name string, fallback bool) (bool, error) {
-	value := os.Getenv(name)
-	if value == "" {
-		return fallback, nil
-	}
-	parsed, err := strconv.ParseBool(value)
-	if err != nil {
-		return false, fmt.Errorf("%s: use true or false", name)
-	}
-	return parsed, nil
-}
 
 type Server struct {
 	cfg             Config
@@ -235,63 +117,6 @@ func New(cfg Config) (*Server, error) {
 	return s, nil
 }
 
-func configWithDefaults(cfg Config) Config {
-	if cfg.MaxUpload == 0 {
-		cfg.MaxUpload = defaultMaxUpload
-	}
-	if cfg.MaxExtracted == 0 {
-		cfg.MaxExtracted = defaultMaxExtracted
-	}
-	if cfg.MaxFiles == 0 {
-		cfg.MaxFiles = defaultMaxFiles
-	}
-	if cfg.UploadsPerMinute == 0 {
-		cfg.UploadsPerMinute = defaultUploadsPerMinute
-	}
-	if cfg.MaxConcurrent == 0 {
-		cfg.MaxConcurrent = defaultMaxConcurrent
-	}
-	// preserve explicit unlimited expiry when defaulting an unset value
-	if cfg.DefaultExpiry == 0 {
-		cfg.DefaultExpiry = defaultExpiry
-	}
-	if cfg.MaxExpiry == 0 {
-		cfg.MaxExpiry = defaultMaxExpiry
-	}
-	if cfg.CleanupInterval == 0 {
-		cfg.CleanupInterval = defaultCleanupInterval
-	}
-	return cfg
-}
-
-func validateConfig(cfg Config) error {
-	if err := validateTelemetryConfig(cfg); err != nil {
-		return err
-	}
-	if cfg.UploadToken == "" {
-		return errors.New("an upload token is required")
-	}
-	if cfg.MaxUpload <= 0 || cfg.MaxExtracted <= 0 || cfg.MaxFiles <= 0 || cfg.UploadsPerMinute <= 0 || cfg.MaxConcurrent <= 0 {
-		return errors.New("upload limits must be positive")
-	}
-	if cfg.MaxExpiry != expiryUnlimited && cfg.MaxExpiry <= 0 {
-		return errors.New("maximum expiry must be positive or never")
-	}
-	if cfg.DefaultExpiry == expiryUnlimited {
-		if cfg.MaxExpiry != expiryUnlimited {
-			return errors.New("default expiry of never requires a maximum expiry of never")
-		}
-		return nil
-	}
-	if cfg.DefaultExpiry <= 0 {
-		return errors.New("default expiry must be positive or never")
-	}
-	if cfg.MaxExpiry != expiryUnlimited && cfg.DefaultExpiry > cfg.MaxExpiry {
-		return errors.New("default expiry must not exceed maximum expiry")
-	}
-	return nil
-}
-
 // closing the database also closes its prepared statements
 func (s *Server) Close() error { return s.db.Close() }
 
@@ -346,67 +171,6 @@ func writeJSON(w http.ResponseWriter, status int, value any) {
 
 func writeError(w http.ResponseWriter, status int, code, message string) {
 	writeJSON(w, status, map[string]any{"error": map[string]string{"code": code, "message": message}})
-}
-
-type responseWriter struct {
-	http.ResponseWriter
-	status int
-}
-
-func (w *responseWriter) WriteHeader(status int) {
-	w.status = status
-	w.ResponseWriter.WriteHeader(status)
-}
-
-// preserve the underlying sendfile path for http.ServeContent
-func (w *responseWriter) ReadFrom(src io.Reader) (int64, error) {
-	if rf, ok := w.ResponseWriter.(io.ReaderFrom); ok {
-		return rf.ReadFrom(src)
-	}
-	buf := copyBuffers.Get().(*[32 << 10]byte)
-	n, err := io.CopyBuffer(struct{ io.Writer }{w.ResponseWriter}, src, buf[:])
-	copyBuffers.Put(buf)
-	return n, err
-}
-
-// Unwrap lets http.ResponseController reach the underlying connection.
-func (w *responseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
-
-func logging(next http.Handler) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		start := time.Now()
-		rw := &responseWriter{ResponseWriter: w, status: 200}
-		next.ServeHTTP(rw, r)
-		slog.Info("request", "method", r.Method, "path", r.URL.Path, "status", rw.status, "duration_ms", time.Since(start).Milliseconds())
-	})
-}
-
-const redactedID = "[id]"
-
-// page IDs grant access, so replace them in everything the process logs.
-// log writes each entry in one call, so an ID is never split between writes
-type redactingWriter struct{ out io.Writer }
-
-func (w redactingWriter) Write(entry []byte) (int, error) {
-	var clean []byte
-	copied, start := 0, 0
-	for i := 0; i <= len(entry); i++ {
-		if i < len(entry) && isIDByte(entry[i]) {
-			continue
-		}
-		if i-start == pageIDLength {
-			clean = append(append(clean, entry[copied:start]...), redactedID...)
-			copied = i
-		}
-		start = i + 1
-	}
-	if copied == 0 {
-		return w.out.Write(entry)
-	}
-	if _, err := w.out.Write(append(clean, entry[copied:]...)); err != nil {
-		return 0, err
-	}
-	return len(entry), nil
 }
 
 func securityHeaders(next http.Handler) http.Handler {
