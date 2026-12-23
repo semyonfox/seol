@@ -287,6 +287,44 @@ func TestOverlappingPublishesOfOneSourceShareAPage(t *testing.T) {
 	}
 }
 
+func TestPublishKeepsItsEntryWhenAnotherServerReplies(t *testing.T) {
+	const id = "AAAAAAAAAAAAAAAAAAAAAA"
+	for name, reply := range map[string]struct {
+		status int
+		body   string
+	}{
+		"proxy 404": {http.StatusNotFound, "404 page not found"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("SEOL_TOKEN", "publisher-token")
+			web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					t.Errorf("sent %s, want only the update", r.Method)
+				}
+				w.WriteHeader(reply.status)
+				_, _ = w.Write([]byte(reply.body))
+			}))
+			defer web.Close()
+			t.Setenv("SEOL_SERVER", web.URL)
+			source := filepath.Join(t.TempDir(), "report.html")
+			if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			key := pageStateKey(t, web.URL, source)
+			if err := updateClientPageState(func(state *clientPageState) { state.Pages[key] = id }); err != nil {
+				t.Fatal(err)
+			}
+			if err := UploadCLI([]string{"--quiet", source}); err == nil {
+				t.Error("publish reported success")
+			}
+			if got := mustLoadClientPageState(t).Pages[key]; got != id {
+				t.Errorf("remembered page = %q, want %q", got, id)
+			}
+		})
+	}
+}
+
 func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SEOL_TOKEN", "publisher-token")

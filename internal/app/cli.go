@@ -164,7 +164,7 @@ func uploadCommand(method, id string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if remembered && status == http.StatusNotFound {
+	if remembered && pageGone(status, responseBody) {
 		// publishing a source should give it a working link again
 		fmt.Fprintln(os.Stderr, "The page remembered for this source has expired or was deleted, so a new page was created.")
 		method = http.MethodPost
@@ -211,6 +211,16 @@ func uploadCommand(method, id string, args []string) error {
 		fmt.Printf("%s: %s\nID: %s\nExpires: %s\n", action, p.URL, p.ID, expiryDisplay(p.ExpiresAt))
 	}
 	return nil
+}
+
+// a proxy answers its own 404 while Seol restarts, and the page is still there
+func pageGone(status int, body []byte) bool {
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return status == http.StatusNotFound && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "NOT_FOUND"
 }
 
 // uploadBody builds the multipart request once, so a retry can resend it.
