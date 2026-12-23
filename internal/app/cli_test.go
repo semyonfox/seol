@@ -294,6 +294,7 @@ func TestPublishKeepsItsEntryWhenAnotherServerReplies(t *testing.T) {
 		body   string
 	}{
 		"proxy 404": {http.StatusNotFound, "404 page not found"},
+		"no page":   {http.StatusOK, "{}"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())

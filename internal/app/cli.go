@@ -183,6 +183,9 @@ func uploadCommand(method, id string, args []string) error {
 	if err = json.Unmarshal(responseBody, &p); err != nil {
 		return err
 	}
+	if !validID(p.ID) || p.URL == "" || (method == http.MethodPut && p.ID != id) {
+		return errors.New("the server's reply does not describe the published page, so local source state was left as it was")
+	}
 	err = updateClientPageState(func(state *clientPageState) {
 		state.Pages[stateKey] = p.ID
 		state.History[stateKey] = clientPageEntry{
