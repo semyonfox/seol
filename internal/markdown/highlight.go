@@ -47,6 +47,7 @@ func (r *codeBlockRenderer) renderFencedCodeBlock(w util.BufWriter, _ []byte, no
 	return ast.WalkSkipChildren, nil
 }
 
+// goldmark renders one node at a time, and diagrams are slow enough to run in parallel first
 func preRenderCodeBlocks(doc ast.Node, source []byte, disableMermaid bool) []string {
 	var blocks []*ast.FencedCodeBlock
 	_ = ast.Walk(doc, func(n ast.Node, entering bool) (ast.WalkStatus, error) {

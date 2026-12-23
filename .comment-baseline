@@ -21,7 +21,7 @@
 10 internal/app/database.go
 3 internal/app/expiry.go
 6 internal/app/htmlpolicy.go
-1 internal/app/htmlscan.go
+2 internal/app/htmlscan.go
 4 internal/app/landing.go
 2 internal/app/logging_test.go
 3 internal/app/markdown_cli.go
@@ -33,4 +33,6 @@
 12 internal/app/serve.go
 11 internal/app/upload.go
 1 internal/app/xmlscan.go
+1 internal/markdown/highlight.go
+1 internal/markdown/mermaid.go
 4 scripts/seol.js

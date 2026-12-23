@@ -90,6 +90,7 @@ func containsDisallowedSVG(svg []byte) bool {
 	return bytes.Contains(lower, []byte("<script")) || bytes.Contains(lower, []byte("javascript:"))
 }
 
+// every diagram shares the page's IDs, so without a prefix one reuses another's shadows
 func scopeSVGIDs(svg []byte, prefix string) []byte {
 	idNeedle := []byte(`id="`)
 	urlNeedle := []byte(`url(#`)

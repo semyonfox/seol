@@ -138,12 +138,13 @@ func passiveHTMLViolationReader(r io.Reader, wantTitle bool) (string, string, er
 		if tokenType != html.StartTagToken && tokenType != html.SelfClosingTagToken {
 			continue
 		}
+		// most tags cannot break a rule, so skip them on raw bytes. anything the raw
+		// bytes could hide, such as an entity in an attribute, gets the full check
 		if rawName, rawAttrs, ok := rawStartTagParts(tokenizer.Raw()); ok && !hasTagRule(rawName) && (gotTitle || !strings.EqualFold(string(rawName), "title")) {
 			if bytes.IndexByte(rawAttrs, '&') < 0 && !containsFoldASCII(rawAttrs, "action") && !containsFoldASCII(rawAttrs, "javascript:") {
 				continue
 			}
 		}
-		// TagName and TagAttr normalise names and values without allocating strings per tag
 		rawTag, moreAttr := tokenizer.TagName()
 		tag := string(rawTag)
 		if !gotTitle && tag == "title" && tokenType == html.StartTagToken {
