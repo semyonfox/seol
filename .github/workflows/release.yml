@@ -19,7 +19,7 @@ jobs:
           cache: true
       - uses: actions/setup-node@v7
         with:
-          node-version: 22
+          node-version: 26
       - run: make check
       - name: Check the tag matches package.json
         run: |
