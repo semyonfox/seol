@@ -326,6 +326,41 @@ func TestPublishKeepsItsEntryWhenAnotherServerReplies(t *testing.T) {
 	}
 }
 
+func TestReplaceLinksThePageToItsNewSource(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_TOKEN", "publisher-token")
+	server, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "publisher-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, server)
+	web := httptest.NewServer(server.httpServer.Handler)
+	defer web.Close()
+	t.Setenv("SEOL_SERVER", web.URL)
+	first := filepath.Join(t.TempDir(), "a.html")
+	second := filepath.Join(t.TempDir(), "b.html")
+	for _, source := range []string{first, second} {
+		if err := os.WriteFile(source, []byte("<h1>page</h1>"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := UploadCLI([]string{"--quiet", first}); err != nil {
+		t.Fatal(err)
+	}
+	firstKey, secondKey := pageStateKey(t, web.URL, first), pageStateKey(t, web.URL, second)
+	id := mustLoadClientPageState(t).Pages[firstKey]
+	if err := ReplaceCLI([]string{id, "--quiet", second}); err != nil {
+		t.Fatal(err)
+	}
+	if err := UploadCLI([]string{"--quiet", first}); err != nil {
+		t.Fatal(err)
+	}
+	pages := mustLoadClientPageState(t).Pages
+	if pages[secondKey] != id || pages[firstKey] == id || pages[firstKey] == "" {
+		t.Fatalf("pages = %v, want %s kept by the replacement and a new page for the old source", pages, id)
+	}
+}
+
 func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SEOL_TOKEN", "publisher-token")

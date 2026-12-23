@@ -155,6 +155,18 @@ type clientPageState struct {
 	History map[string]clientPageEntry `json:"history"`
 }
 
+// a page follows one source. the server matters because a restored copy knows the same IDs
+func (s *clientPageState) unlinkPage(server, id, keepKey string) (sources []string) {
+	for key, linked := range s.Pages {
+		if source, ok := strings.CutPrefix(key, server+"\n"); ok && linked == id && key != keepKey {
+			delete(s.Pages, key)
+			delete(s.History, key)
+			sources = append(sources, source)
+		}
+	}
+	return sources
+}
+
 // keep link metadata locally without retaining uploaded content (ADR-0003)
 type clientPageEntry struct {
 	ID          string  `json:"id"`

@@ -169,7 +169,9 @@ Directories and ZIP archives must contain `index.html` at their root. When
 publishing a directory, files and folders whose names start with a dot, such as
 `.env` and `.git`, are left out, and symbolic links or other special files
 stop the publish. Local images in a Markdown file follow the same link rule. If the page remembered for a source has
-expired or been deleted, publishing that source again creates a new page. Use
+expired or been deleted, publishing that source again creates a new page.
+`seol replace` links the page to the new source, so publishing the source that
+used it before creates a new page instead of overwriting the replacement. Use
 relative asset URLs such as `assets/chart.svg`; root-relative URLs such as
 `/assets/chart.svg` refer to the Seol host root and will not work beneath a
 page URL.
