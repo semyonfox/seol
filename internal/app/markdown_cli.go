@@ -34,22 +34,9 @@ func RenderCLI(args []string) error {
 	if flags.NArg() != 1 {
 		return errors.New("usage: seol render [--title TITLE] [--no-mermaid] [-o FILE.html] FILE.md")
 	}
-	source := flags.Arg(0)
-	raw, err := os.ReadFile(source)
+	res, err := renderMarkdownFile(flags.Arg(0), markdown.Options{Title: *title, DisableMermaid: *noMermaid})
 	if err != nil {
 		return err
-	}
-	stem := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))
-	res, err := markdown.Render(raw, markdown.Options{
-		Title:          *title,
-		FallbackTitle:  cleanTitle(stem),
-		DisableMermaid: *noMermaid,
-	})
-	if err != nil {
-		return err
-	}
-	for _, w := range res.Warnings {
-		fmt.Fprintln(os.Stderr, "seol:", w)
 	}
 	if *outPath == "" {
 		_, err = os.Stdout.Write(res.HTML)
@@ -58,22 +45,31 @@ func RenderCLI(args []string) error {
 	return os.WriteFile(*outPath, res.HTML, 0o644)
 }
 
-func prepareMarkdownUpload(source, titleOverride string) (upload string, inMemory []byte, uploadName string, cleanup func(), err error) {
-	cleanup = func() {}
+func fileStem(path string) string {
+	return strings.TrimSuffix(filepath.Base(path), filepath.Ext(path))
+}
+
+func renderMarkdownFile(source string, options markdown.Options) (markdown.Result, error) {
 	raw, err := os.ReadFile(source)
 	if err != nil {
-		return "", nil, "", cleanup, err
+		return markdown.Result{}, err
 	}
-	stem := strings.TrimSuffix(filepath.Base(source), filepath.Ext(source))
-	res, err := markdown.Render(raw, markdown.Options{
-		Title:         titleOverride,
-		FallbackTitle: cleanTitle(stem),
-	})
+	options.FallbackTitle = cleanTitle(fileStem(source))
+	res, err := markdown.Render(raw, options)
 	if err != nil {
-		return "", nil, "", cleanup, err
+		return markdown.Result{}, err
 	}
 	for _, w := range res.Warnings {
 		fmt.Fprintln(os.Stderr, "seol:", w)
+	}
+	return res, nil
+}
+
+func prepareMarkdownUpload(source, titleOverride string) (upload string, inMemory []byte, uploadName string, cleanup func(), err error) {
+	cleanup = func() {}
+	res, err := renderMarkdownFile(source, markdown.Options{Title: titleOverride})
+	if err != nil {
+		return "", nil, "", cleanup, err
 	}
 
 	if reason, _, err := passiveHTMLViolationReader(bytes.NewReader(res.HTML), false); err != nil {
@@ -82,6 +78,7 @@ func prepareMarkdownUpload(source, titleOverride string) (upload string, inMemor
 		return "", nil, "", cleanup, fmt.Errorf("compiled Markdown contains disallowed %s", reason)
 	}
 
+	stem := fileStem(source)
 	baseDir := filepath.Dir(source)
 	assetsToBundle := existingLocalAssets(baseDir, res.LocalAssets)
 	if len(assetsToBundle) == 0 {
@@ -106,7 +103,26 @@ func existingLocalAssets(baseDir string, refs []string) []string {
 }
 
 func bundleMarkdownZIP(indexHTML []byte, baseDir string, refs []string) (string, error) {
-	root, err := os.OpenRoot(baseDir)
+	return writeTempZIP(baseDir, func(zw *zip.Writer, root *os.Root) error {
+		w, err := zw.Create("index.html")
+		if err != nil {
+			return err
+		}
+		if _, err := w.Write(indexHTML); err != nil {
+			return err
+		}
+		for _, rel := range refs {
+			if err := addFileToZIP(zw, root, rel); err != nil {
+				return err
+			}
+		}
+		return nil
+	})
+}
+
+// the caller removes the returned file
+func writeTempZIP(sourceDir string, fill func(*zip.Writer, *os.Root) error) (string, error) {
+	root, err := os.OpenRoot(sourceDir)
 	if err != nil {
 		return "", err
 	}
@@ -116,19 +132,9 @@ func bundleMarkdownZIP(indexHTML []byte, baseDir string, refs []string) (string,
 		return "", err
 	}
 	zw := zip.NewWriter(tmp)
-	w, err := zw.Create("index.html")
-	if err == nil {
-		_, err = w.Write(indexHTML)
-	}
-	for _, rel := range refs {
-		if err != nil {
-			break
-		}
-		err = addFileToZIP(zw, root, rel)
-	}
-	if closeErr := errors.Join(err, zw.Close(), tmp.Close()); closeErr != nil {
+	if err := errors.Join(fill(zw, root), zw.Close(), tmp.Close()); err != nil {
 		_ = os.Remove(tmp.Name())
-		return "", closeErr
+		return "", err
 	}
 	return tmp.Name(), nil
 }

@@ -368,41 +368,32 @@ func uploadPath(path string) (upload string, skipped int, cleanup func(), err er
 	if _, err := os.Stat(filepath.Join(path, "index.html")); err != nil {
 		return "", 0, cleanup, errors.New("directory must contain index.html at its root")
 	}
-	root, err := os.OpenRoot(path)
-	if err != nil {
-		return "", 0, cleanup, err
-	}
-	defer root.Close()
-	tmp, err := os.CreateTemp("", "seol-*.zip")
-	if err != nil {
-		return "", 0, cleanup, err
-	}
-	zw := zip.NewWriter(tmp)
-	err = filepath.WalkDir(path, func(item string, entry os.DirEntry, walkErr error) error {
-		if walkErr != nil {
-			return walkErr
-		}
-		if item != path && strings.HasPrefix(entry.Name(), ".") {
-			skipped++
-			if entry.IsDir() {
-				return filepath.SkipDir
+	archive, err := writeTempZIP(path, func(zw *zip.Writer, root *os.Root) error {
+		return filepath.WalkDir(path, func(item string, entry os.DirEntry, walkErr error) error {
+			if walkErr != nil {
+				return walkErr
 			}
-			return nil
-		}
-		if entry.IsDir() {
-			return nil
-		}
-		rel, err := filepath.Rel(path, item)
-		if err != nil {
-			return err
-		}
-		return addFileToZIP(zw, root, filepath.ToSlash(rel))
+			if item != path && strings.HasPrefix(entry.Name(), ".") {
+				skipped++
+				if entry.IsDir() {
+					return filepath.SkipDir
+				}
+				return nil
+			}
+			if entry.IsDir() {
+				return nil
+			}
+			rel, err := filepath.Rel(path, item)
+			if err != nil {
+				return err
+			}
+			return addFileToZIP(zw, root, filepath.ToSlash(rel))
+		})
 	})
-	if err = errors.Join(err, zw.Close(), tmp.Close()); err != nil {
-		os.Remove(tmp.Name())
+	if err != nil {
 		return "", 0, cleanup, err
 	}
-	return tmp.Name(), skipped, func() { _ = os.Remove(tmp.Name()) }, nil
+	return archive, skipped, func() { _ = os.Remove(archive) }, nil
 }
 
 func ListCLI(args []string) error {
@@ -415,20 +406,14 @@ func ListCLI(args []string) error {
 	if *all {
 		path += "?status=all"
 	}
-	body, err := flags.get(path)
-	if err != nil || *flags.json {
-		return err
-	}
 	var result struct {
 		Pages []page `json:"pages"`
 	}
-	if err = json.Unmarshal(body, &result); err != nil {
-		return err
-	}
-	for _, p := range result.Pages {
-		printPage(p)
-	}
-	return nil
+	return flags.show(path, &result, func() {
+		for _, p := range result.Pages {
+			printPage(p)
+		}
+	})
 }
 
 func InfoCLI(args []string) error {
@@ -443,16 +428,8 @@ func InfoCLI(args []string) error {
 	if err := flags.Parse(args[1:]); err != nil {
 		return err
 	}
-	body, err := flags.get("/api/v1/pages/" + safeID)
-	if err != nil || *flags.json {
-		return err
-	}
 	var p page
-	if err = json.Unmarshal(body, &p); err != nil {
-		return err
-	}
-	printPage(p)
-	return nil
+	return flags.show("/api/v1/pages/"+safeID, &p, func() { printPage(p) })
 }
 
 func StatsCLI(args []string) error {
@@ -463,28 +440,29 @@ func StatsCLI(args []string) error {
 	if flags.NArg() != 0 {
 		return errors.New("usage: seol stats [--json]")
 	}
-	body, err := flags.get("/api/v1/stats")
-	if err != nil || *flags.json {
-		return err
-	}
 	var result stats
-	if err := json.Unmarshal(body, &result); err != nil {
-		return err
-	}
-	fmt.Print(formatStats(result))
-	return nil
+	return flags.show("/api/v1/stats", &result, func() { fmt.Print(formatStats(result)) })
 }
 
-func (f commandFlags) get(path string) ([]byte, error) {
+// display runs once result is filled in, and not at all with --json
+func (f commandFlags) show(path string, result any, display func()) error {
 	endpoint, err := f.endpoint(path)
 	if err != nil {
-		return nil, err
+		return err
 	}
 	body, err := clientRequest(http.MethodGet, endpoint, *f.token, nil)
-	if err == nil && *f.json {
-		fmt.Println(strings.TrimSpace(string(body)))
+	if err != nil {
+		return err
 	}
-	return body, err
+	if *f.json {
+		fmt.Println(strings.TrimSpace(string(body)))
+		return nil
+	}
+	if err := json.Unmarshal(body, result); err != nil {
+		return err
+	}
+	display()
+	return nil
 }
 
 func HistoryCLI(args []string) error {

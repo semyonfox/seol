@@ -208,41 +208,13 @@ func renderMermaid(src string, seq int) ([]byte, error) {
 }
 
 func containsDisallowedSVG(svg []byte) bool {
-	return containsFoldASCII(svg, "<script") || containsFoldASCII(svg, "javascript:")
-}
-
-func containsFoldASCII(haystack []byte, needleLower string) bool {
-	n := len(needleLower)
-	if n == 0 || len(haystack) < n {
-		return false
-	}
-	first := needleLower[0]
-	firstUpper := first
-	if first >= 'a' && first <= 'z' {
-		firstUpper = first - ('a' - 'A')
-	}
-	limit := len(haystack) - n
-	for i := 0; i <= limit; i++ {
-		c := haystack[i]
-		if c != first && c != firstUpper {
-			continue
+	lower := bytes.Map(func(r rune) rune {
+		if r >= 'A' && r <= 'Z' {
+			return r + 'a' - 'A'
 		}
-		match := true
-		for j := 1; j < n; j++ {
-			hc := haystack[i+j]
-			if hc >= 'A' && hc <= 'Z' {
-				hc += 'a' - 'A'
-			}
-			if hc != needleLower[j] {
-				match = false
-				break
-			}
-		}
-		if match {
-			return true
-		}
-	}
-	return false
+		return r
+	}, svg)
+	return bytes.Contains(lower, []byte("<script")) || bytes.Contains(lower, []byte("javascript:"))
 }
 
 func scopeSVGIDs(svg []byte, prefix string) []byte {
@@ -263,13 +235,10 @@ func scopeSVGIDs(svg []byte, prefix string) []byte {
 		}
 		if nextID >= 0 && (nextURL < 0 || nextID < nextURL) {
 			pos := i + nextID
-			if pos == 0 || svg[pos-1] == ' ' || svg[pos-1] == '\t' || svg[pos-1] == '\n' {
-				out.Write(svg[i : pos+len(idNeedle)])
-				out.WriteString(prefix)
-				i = pos + len(idNeedle)
-				continue
-			}
 			out.Write(svg[i : pos+len(idNeedle)])
+			if pos == 0 || svg[pos-1] == ' ' || svg[pos-1] == '\t' || svg[pos-1] == '\n' {
+				out.WriteString(prefix)
+			}
 			i = pos + len(idNeedle)
 			continue
 		}

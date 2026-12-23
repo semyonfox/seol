@@ -184,47 +184,32 @@ func New(cfg Config) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
-	servedPage, err := db.Prepare(`SELECT status, expires_at, content_version FROM pages WHERE id = ?`)
-	if err != nil {
-		db.Close()
-		return nil, fmt.Errorf("prepare page lookup: %w", err)
-	}
-	listActivePages, err := db.Prepare(`SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`)
-	if err != nil {
-		_ = errors.Join(servedPage.Close(), db.Close())
-		return nil, fmt.Errorf("prepare page list: %w", err)
-	}
-	expireDue, err := db.Prepare(`UPDATE pages SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`)
-	if err != nil {
-		_ = errors.Join(listActivePages.Close(), servedPage.Close(), db.Close())
-		return nil, fmt.Errorf("prepare expiry update: %w", err)
-	}
-	unreclaimed, err := db.Prepare(`SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`)
-	if err != nil {
-		_ = errors.Join(expireDue.Close(), listActivePages.Close(), servedPage.Close(), db.Close())
-		return nil, fmt.Errorf("prepare unreclaimed query: %w", err)
-	}
-	activeVersions, err := db.Prepare(`SELECT id, content_version FROM pages WHERE status = 'active'`)
-	if err != nil {
-		_ = errors.Join(unreclaimed.Close(), expireDue.Close(), listActivePages.Close(), servedPage.Close(), db.Close())
-		return nil, fmt.Errorf("prepare active versions query: %w", err)
-	}
 	s := &Server{
-		cfg:             cfg,
-		db:              db,
-		servedPage:      servedPage,
-		listActivePages: listActivePages,
-		expireDue:       expireDue,
-		unreclaimed:     unreclaimed,
-		activeVersions:  activeVersions,
-		uploadLimiter:   newUploadRateLimiter(cfg.UploadsPerMinute, time.Minute),
-		uploadSlots:     make(chan struct{}, cfg.MaxConcurrent),
-		landing:         newStaticBody(landing),
-		landingJS:       newStaticBody(assets.LandingJS),
-		landingCSP:      landingCSP(cfg),
-		uploadToken:     []byte(cfg.UploadToken),
-		publisherID:     publisherID(cfg.UploadToken),
-		pagesDir:        pagesDir,
+		cfg:           cfg,
+		db:            db,
+		uploadLimiter: newUploadRateLimiter(cfg.UploadsPerMinute, time.Minute),
+		uploadSlots:   make(chan struct{}, cfg.MaxConcurrent),
+		landing:       newStaticBody(landing),
+		landingJS:     newStaticBody(assets.LandingJS),
+		landingCSP:    landingCSP(cfg),
+		uploadToken:   []byte(cfg.UploadToken),
+		publisherID:   publisherID(cfg.UploadToken),
+		pagesDir:      pagesDir,
+	}
+	for _, prepared := range []struct {
+		statement   **sql.Stmt
+		name, query string
+	}{
+		{&s.servedPage, "page lookup", `SELECT status, expires_at, content_version FROM pages WHERE id = ?`},
+		{&s.listActivePages, "page list", `SELECT ` + pageColumns + ` FROM pages WHERE status = 'active' ORDER BY created_at DESC LIMIT ?`},
+		{&s.expireDue, "expiry update", `UPDATE pages SET status = 'expired' WHERE status = 'active' AND expires_at IS NOT NULL AND expires_at <= ?`},
+		{&s.unreclaimed, "unreclaimed query", `SELECT id FROM pages WHERE status IN ('expired', 'deleted') AND files_removed = 0`},
+		{&s.activeVersions, "active versions query", `SELECT id, content_version FROM pages WHERE status = 'active'`},
+	} {
+		if *prepared.statement, err = db.Prepare(prepared.query); err != nil {
+			db.Close()
+			return nil, fmt.Errorf("prepare %s: %w", prepared.name, err)
+		}
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /{$}", s.landingPage)
@@ -307,16 +292,8 @@ func validateConfig(cfg Config) error {
 	return nil
 }
 
-func (s *Server) Close() error {
-	return errors.Join(
-		s.activeVersions.Close(),
-		s.unreclaimed.Close(),
-		s.expireDue.Close(),
-		s.listActivePages.Close(),
-		s.servedPage.Close(),
-		s.db.Close(),
-	)
-}
+// closing the database also closes its prepared statements
+func (s *Server) Close() error { return s.db.Close() }
 
 // drain handlers before the caller can close their database
 func (s *Server) Serve(ctx context.Context) error {

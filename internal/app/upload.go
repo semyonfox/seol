@@ -51,7 +51,7 @@ func (s *Server) createPage(w http.ResponseWriter, r *http.Request) {
 	}
 	title := upload.title
 	if title == "" {
-		title = cleanTitle(strings.TrimSuffix(filepath.Base(upload.filename), filepath.Ext(upload.filename)))
+		title = cleanTitle(fileStem(upload.filename))
 	}
 	id, err := randomID()
 	if err != nil {
