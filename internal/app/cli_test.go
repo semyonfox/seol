@@ -23,7 +23,7 @@ func TestConfigureKeepsTokenOnlyForTheSameServer(t *testing.T) {
 	if err := ConfigureCLI([]string{"--server", "https://old.example", "--token", "stored-admin-token"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ConfigureCLI([]string{"--server", "https://old.example/"}); err != nil {
+	if err := ConfigureCLI([]string{"--server", "HTTPS://Old.Example:443/"}); err != nil {
 		t.Fatal(err)
 	}
 	if cfg := loadClientConfig(); cfg.Token != "stored-admin-token" {
@@ -405,11 +405,11 @@ func TestClientPageStateReadsLegacySourceMappings(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "pages.json"), []byte(`{"pages":{"key":"page-id"}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "pages.json"), []byte(`{"pages":{"key":"page-id","HTTPS://Pages.Test:443\n/report.html":"typed-id"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	state := mustLoadClientPageState(t)
-	if state.Pages["key"] != "page-id" || state.History == nil {
+	if state.Pages["key"] != "page-id" || state.Pages["https://pages.test\n/report.html"] != "typed-id" || state.History == nil {
 		t.Fatalf("state = %+v", state)
 	}
 }

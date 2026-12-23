@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -52,7 +53,24 @@ func (c clientConfig) serverOrDefault() string {
 }
 
 func sameServer(a, b string) bool {
-	return strings.TrimRight(strings.TrimSpace(a), "/") == strings.TrimRight(strings.TrimSpace(b), "/")
+	return normalServer(a) == normalServer(b)
+}
+
+// one spelling per server, because page entries and saved tokens are matched by it
+func normalServer(server string) string {
+	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	parsed, err := url.Parse(server)
+	if err != nil || parsed.Host == "" {
+		return server
+	}
+	parsed.Host = strings.ToLower(parsed.Host)
+	switch parsed.Scheme {
+	case "http":
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":80")
+	case "https":
+		parsed.Host = strings.TrimSuffix(parsed.Host, ":443")
+	}
+	return parsed.String()
 }
 
 func readClientConfigFile() clientConfig {
@@ -182,6 +200,20 @@ func loadClientPageState() (clientPageState, error) {
 	}
 	if state.History == nil {
 		state.History = make(map[string]clientPageEntry)
+	}
+	// older versions stored the server exactly as it was typed
+	for key, id := range state.Pages {
+		server, source, ok := strings.Cut(key, "\n")
+		normal := normalServer(server) + "\n" + source
+		if _, taken := state.Pages[normal]; !ok || taken {
+			continue
+		}
+		state.Pages[normal] = id
+		delete(state.Pages, key)
+		if entry, ok := state.History[key]; ok {
+			state.History[normal] = entry
+			delete(state.History, key)
+		}
 	}
 	return state, nil
 }
