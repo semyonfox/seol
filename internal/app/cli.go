@@ -187,7 +187,9 @@ func uploadCommand(method, id string, args []string) error {
 	if !validID(p.ID) || p.URL == "" || (method == http.MethodPut && p.ID != id) {
 		return errors.New("the server's reply does not describe the published page, so local source state was left as it was")
 	}
+	var unlinked []string
 	err = updateClientPageState(func(state *clientPageState) {
+		unlinked = state.unlinkPage(server, p.ID, stateKey)
 		state.Pages[stateKey] = p.ID
 		state.History[stateKey] = clientPageEntry{
 			ID:          p.ID,
@@ -201,6 +203,9 @@ func uploadCommand(method, id string, args []string) error {
 	})
 	if err != nil {
 		return fmt.Errorf("published %s but local source state could not be saved, so update it with seol replace %s: %w", printable(p.URL), p.ID, err)
+	}
+	for _, old := range unlinked {
+		fmt.Fprintf(os.Stderr, "%s no longer updates this page. Publishing it again creates a new one.\n", printable(old))
 	}
 	switch {
 	case *flags.json:
@@ -500,12 +505,7 @@ func DeleteCLI(args []string) error {
 	}
 	server := strings.TrimSuffix(endpoint, "/api/v1/pages/"+safeID)
 	err = updateClientPageState(func(state *clientPageState) {
-		for key, id := range state.Pages {
-			if id == safeID && strings.HasPrefix(key, server+"\n") {
-				delete(state.Pages, key)
-				delete(state.History, key)
-			}
-		}
+		state.unlinkPage(server, safeID, "")
 	})
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "page deleted but local source state could not be updated:", err)
