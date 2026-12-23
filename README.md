@@ -333,7 +333,13 @@ database.
 | `GET` | `/p/{id}/...` | Public page content |
 
 Uploads use `multipart/form-data` with `file` plus optional `title` and
-`expires_in` fields.
+`expires_in` fields. A create can also send a `Seol-Publish-Key` header, any
+random string of up to 255 characters. Repeating the same upload with the same
+key within 24 hours returns the page it already made. The same key with
+different content gets a `409` with code `PUBLISH_KEY_REUSED` and that page's
+`page_id`. Keys belong to the publisher token and are spent once the page is
+replaced, deleted or expired. The CLI sends one by itself, so publishing a
+source again after a lost reply does not make a second page.
 
 ```bash
 curl -F "file=@site.zip" \

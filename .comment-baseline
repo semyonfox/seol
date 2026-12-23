@@ -12,9 +12,9 @@
 9 internal/app/app_test.go
 4 internal/app/archive.go
 3 internal/app/artifact_policy_test.go
-10 internal/app/cli.go
+12 internal/app/cli.go
 1 internal/app/cli_test.go
-19 internal/app/clientstate.go
+21 internal/app/clientstate.go
 23 internal/app/database.go
 3 internal/app/expiry.go
 8 internal/app/htmlpolicy.go
@@ -23,5 +23,6 @@
 2 internal/app/markdown_cli.go
 2 internal/app/page_lifecycle_test.go
 13 internal/app/pages.go
+7 internal/app/publishkey.go
 11 internal/app/upload.go
 4 scripts/seol.js
