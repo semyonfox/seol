@@ -130,6 +130,11 @@ func uploadCommand(method, id string, args []string) error {
 		return err
 	}
 	stateKey := server + "\n" + source
+	unlock, err := lockSource(stateKey)
+	if err != nil {
+		return fmt.Errorf("nothing was published because local source state cannot be written: %w", err)
+	}
+	defer unlock()
 	state, err := loadClientPageState()
 	if err != nil {
 		return err

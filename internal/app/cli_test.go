@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -237,6 +238,52 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 	}
 	if entry.ExpiresAt == nil {
 		t.Fatal("history entry did not record expiry")
+	}
+}
+
+func TestOverlappingPublishesOfOneSourceShareAPage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_TOKEN", "publisher-token")
+	server, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "publisher-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, server)
+	source := filepath.Join(t.TempDir(), "report.html")
+	if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var requests atomic.Int32
+	second := make(chan error, 1)
+	overlapped := make(chan struct{})
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			go func() { second <- UploadCLI([]string{"--quiet", source}) }()
+			select {
+			case <-overlapped:
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			close(overlapped)
+		}
+		server.httpServer.Handler.ServeHTTP(w, r)
+	}))
+	defer web.Close()
+	t.Setenv("SEOL_SERVER", web.URL)
+
+	if err := UploadCLI([]string{"--quiet", source}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	var pages, version int
+	if err := server.db.QueryRow(`SELECT COUNT(*), MAX(content_version) FROM pages`).Scan(&pages, &version); err != nil {
+		t.Fatal(err)
+	}
+	if pages != 1 || version != 2 {
+		t.Fatalf("pages = %d, newest version = %d, want one page updated once", pages, version)
 	}
 }
 

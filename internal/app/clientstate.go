@@ -2,6 +2,7 @@ package app
 
 import (
 	"bytes"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -207,6 +208,18 @@ func updateClientPageState(change func(*clientPageState)) error {
 		return err
 	}
 	return writePrivateFile(path, append(data, '\n'))
+}
+
+// hold this from reading the source until its page is saved. otherwise two
+// first publishes create two pages, and a slow one can put old content back.
+// lock files are never removed, so sources share 256 of them
+func lockSource(stateKey string) (func(), error) {
+	dir, err := clientConfigDir()
+	if err != nil {
+		return nil, err
+	}
+	slot := sha256.Sum256([]byte(stateKey))
+	return lockFile(filepath.Join(dir, "locks", fmt.Sprintf("%02x.flock", slot[0])))
 }
 
 var errFileLocked = errors.New("file is locked")
