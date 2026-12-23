@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -22,7 +23,7 @@ func TestConfigureKeepsTokenOnlyForTheSameServer(t *testing.T) {
 	if err := ConfigureCLI([]string{"--server", "https://old.example", "--token", "stored-admin-token"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := ConfigureCLI([]string{"--server", "https://old.example/"}); err != nil {
+	if err := ConfigureCLI([]string{"--server", "HTTPS://Old.Example:443/"}); err != nil {
 		t.Fatal(err)
 	}
 	if cfg := loadClientConfig(); cfg.Token != "stored-admin-token" {
@@ -240,6 +241,91 @@ func TestPublishRemembersCanonicalSourceAndUpdates(t *testing.T) {
 	}
 }
 
+func TestOverlappingPublishesOfOneSourceShareAPage(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_TOKEN", "publisher-token")
+	server, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "publisher-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, server)
+	source := filepath.Join(t.TempDir(), "report.html")
+	if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	var requests atomic.Int32
+	second := make(chan error, 1)
+	overlapped := make(chan struct{})
+	web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if requests.Add(1) == 1 {
+			go func() { second <- UploadCLI([]string{"--quiet", source}) }()
+			select {
+			case <-overlapped:
+			case <-time.After(300 * time.Millisecond):
+			}
+		} else {
+			close(overlapped)
+		}
+		server.httpServer.Handler.ServeHTTP(w, r)
+	}))
+	defer web.Close()
+	t.Setenv("SEOL_SERVER", web.URL)
+
+	if err := UploadCLI([]string{"--quiet", source}); err != nil {
+		t.Fatal(err)
+	}
+	if err := <-second; err != nil {
+		t.Fatal(err)
+	}
+	var pages, version int
+	if err := server.db.QueryRow(`SELECT COUNT(*), MAX(content_version) FROM pages`).Scan(&pages, &version); err != nil {
+		t.Fatal(err)
+	}
+	if pages != 1 || version != 2 {
+		t.Fatalf("pages = %d, newest version = %d, want one page updated once", pages, version)
+	}
+}
+
+func TestPublishKeepsItsEntryWhenAnotherServerReplies(t *testing.T) {
+	const id = "AAAAAAAAAAAAAAAAAAAAAA"
+	for name, reply := range map[string]struct {
+		status int
+		body   string
+	}{
+		"proxy 404": {http.StatusNotFound, "404 page not found"},
+		"no page":   {http.StatusOK, "{}"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			t.Setenv("SEOL_TOKEN", "publisher-token")
+			web := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != http.MethodPut {
+					t.Errorf("sent %s, want only the update", r.Method)
+				}
+				w.WriteHeader(reply.status)
+				_, _ = w.Write([]byte(reply.body))
+			}))
+			defer web.Close()
+			t.Setenv("SEOL_SERVER", web.URL)
+			source := filepath.Join(t.TempDir(), "report.html")
+			if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			key := pageStateKey(t, web.URL, source)
+			if err := updateClientPageState(func(state *clientPageState) { state.Pages[key] = id }); err != nil {
+				t.Fatal(err)
+			}
+			if err := UploadCLI([]string{"--quiet", source}); err == nil {
+				t.Error("publish reported success")
+			}
+			if got := mustLoadClientPageState(t).Pages[key]; got != id {
+				t.Errorf("remembered page = %q, want %q", got, id)
+			}
+		})
+	}
+}
+
 func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	t.Setenv("SEOL_TOKEN", "publisher-token")
@@ -319,11 +405,11 @@ func TestClientPageStateReadsLegacySourceMappings(t *testing.T) {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, "pages.json"), []byte(`{"pages":{"key":"page-id"}}`), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, "pages.json"), []byte(`{"pages":{"key":"page-id","HTTPS://Pages.Test:443\n/report.html":"typed-id"}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	state := mustLoadClientPageState(t)
-	if state.Pages["key"] != "page-id" || state.History == nil {
+	if state.Pages["key"] != "page-id" || state.Pages["https://pages.test\n/report.html"] != "typed-id" || state.History == nil {
 		t.Fatalf("state = %+v", state)
 	}
 }

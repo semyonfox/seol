@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -84,7 +85,7 @@ func ConfigureCLI(args []string) error {
 }
 
 func resolveServer(server string) (string, error) {
-	server = strings.TrimRight(strings.TrimSpace(server), "/")
+	server = normalServer(server)
 	if server == "" {
 		return "", errors.New("no Seol server is configured; run: seol configure --server https://your-seol-host")
 	}
@@ -130,6 +131,11 @@ func uploadCommand(method, id string, args []string) error {
 		return err
 	}
 	stateKey := server + "\n" + source
+	unlock, err := lockSource(stateKey)
+	if err != nil {
+		return fmt.Errorf("nothing was published because local source state cannot be written: %w", err)
+	}
+	defer unlock()
 	state, err := loadClientPageState()
 	if err != nil {
 		return err
@@ -159,7 +165,7 @@ func uploadCommand(method, id string, args []string) error {
 	if err != nil {
 		return err
 	}
-	if remembered && status == http.StatusNotFound {
+	if remembered && pageGone(status, responseBody) {
 		// publishing a source should give it a working link again
 		fmt.Fprintln(os.Stderr, "The page remembered for this source has expired or was deleted, so a new page was created.")
 		method = http.MethodPost
@@ -178,6 +184,9 @@ func uploadCommand(method, id string, args []string) error {
 	if err = json.Unmarshal(responseBody, &p); err != nil {
 		return err
 	}
+	if !validID(p.ID) || p.URL == "" || (method == http.MethodPut && p.ID != id) {
+		return errors.New("the server's reply does not describe the published page, so local source state was left as it was")
+	}
 	err = updateClientPageState(func(state *clientPageState) {
 		state.Pages[stateKey] = p.ID
 		state.History[stateKey] = clientPageEntry{
@@ -191,7 +200,7 @@ func uploadCommand(method, id string, args []string) error {
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("page published but local source state could not be saved: %w", err)
+		return fmt.Errorf("published %s but local source state could not be saved, so update it with seol replace %s: %w", printable(p.URL), p.ID, err)
 	}
 	switch {
 	case *flags.json:
@@ -206,6 +215,16 @@ func uploadCommand(method, id string, args []string) error {
 		fmt.Printf("%s: %s\nID: %s\nExpires: %s\n", action, p.URL, p.ID, expiryDisplay(p.ExpiresAt))
 	}
 	return nil
+}
+
+// a proxy answers its own 404 while Seol restarts, and the page is still there
+func pageGone(status int, body []byte) bool {
+	var reply struct {
+		Error struct {
+			Code string `json:"code"`
+		} `json:"error"`
+	}
+	return status == http.StatusNotFound && json.Unmarshal(body, &reply) == nil && reply.Error.Code == "NOT_FOUND"
 }
 
 // uploadBody builds the multipart request once, so a retry can resend it.
@@ -280,11 +299,20 @@ func sendUpload(method, endpoint, token string, body []byte, contentType string)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := uploadHTTPClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, lostReply(method, err)
 	}
 	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, responseBody, err
+	return resp.StatusCode, responseBody, lostReply(method, err)
+}
+
+// only the reply carries a new page's ID, so repeating the publish can duplicate it
+func lostReply(method string, err error) error {
+	var network *net.OpError
+	if err == nil || method != http.MethodPost || (errors.As(err, &network) && network.Op == "dial") {
+		return err
+	}
+	return fmt.Errorf("the server may have created the page but its reply was lost. check seol list before publishing again, and use seol replace PAGE_ID if it is there: %w", err)
 }
 
 // omit hidden directory entries so .env files and Git metadata stay out of public uploads
@@ -470,9 +498,10 @@ func DeleteCLI(args []string) error {
 	if _, err := clientRequest(http.MethodDelete, endpoint, *flags.token, nil); err != nil {
 		return err
 	}
+	server := strings.TrimSuffix(endpoint, "/api/v1/pages/"+safeID)
 	err = updateClientPageState(func(state *clientPageState) {
 		for key, id := range state.Pages {
-			if id == safeID {
+			if id == safeID && strings.HasPrefix(key, server+"\n") {
 				delete(state.Pages, key)
 				delete(state.History, key)
 			}
