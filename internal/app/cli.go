@@ -498,9 +498,10 @@ func DeleteCLI(args []string) error {
 	if _, err := clientRequest(http.MethodDelete, endpoint, *flags.token, nil); err != nil {
 		return err
 	}
+	server := strings.TrimSuffix(endpoint, "/api/v1/pages/"+safeID)
 	err = updateClientPageState(func(state *clientPageState) {
 		for key, id := range state.Pages {
-			if id == safeID {
+			if id == safeID && strings.HasPrefix(key, server+"\n") {
 				delete(state.Pages, key)
 				delete(state.History, key)
 			}
