@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"mime/multipart"
+	"net"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -199,7 +200,7 @@ func uploadCommand(method, id string, args []string) error {
 		}
 	})
 	if err != nil {
-		return fmt.Errorf("page published but local source state could not be saved: %w", err)
+		return fmt.Errorf("published %s but local source state could not be saved, so update it with seol replace %s: %w", printable(p.URL), p.ID, err)
 	}
 	switch {
 	case *flags.json:
@@ -298,11 +299,20 @@ func sendUpload(method, endpoint, token string, body []byte, contentType string)
 	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := uploadHTTPClient.Do(req)
 	if err != nil {
-		return 0, nil, err
+		return 0, nil, lostReply(method, err)
 	}
 	defer resp.Body.Close()
 	responseBody, err := io.ReadAll(resp.Body)
-	return resp.StatusCode, responseBody, err
+	return resp.StatusCode, responseBody, lostReply(method, err)
+}
+
+// only the reply carries a new page's ID, so repeating the publish can duplicate it
+func lostReply(method string, err error) error {
+	var network *net.OpError
+	if err == nil || method != http.MethodPost || (errors.As(err, &network) && network.Op == "dial") {
+		return err
+	}
+	return fmt.Errorf("the server may have created the page but its reply was lost. check seol list before publishing again, and use seol replace PAGE_ID if it is there: %w", err)
 }
 
 // omit hidden directory entries so .env files and Git metadata stay out of public uploads

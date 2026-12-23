@@ -12,7 +12,7 @@
 9 internal/app/app_test.go
 4 internal/app/archive.go
 3 internal/app/artifact_policy_test.go
-9 internal/app/cli.go
+10 internal/app/cli.go
 1 internal/app/cli_test.go
 16 internal/app/clientstate.go
 23 internal/app/database.go
