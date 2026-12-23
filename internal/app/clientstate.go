@@ -220,21 +220,22 @@ func lockFile(path string) (func(), error) {
 	if err != nil {
 		return nil, err
 	}
-	deadline := time.Now().Add(10 * time.Second)
+	// no deadline, a paused owner still owns the lock and giving up here loses the entry
+	noticeAt, noticed := time.Now().Add(2*time.Second), false
 	for {
 		err := tryLockFile(file)
 		if err == nil {
 			return func() { _ = file.Close() }, nil
 		}
-		if errors.Is(err, errFileLocked) && time.Now().Before(deadline) {
-			time.Sleep(20 * time.Millisecond)
-			continue
+		if !errors.Is(err, errFileLocked) {
+			_ = file.Close()
+			return nil, err
 		}
-		_ = file.Close()
-		if errors.Is(err, errFileLocked) {
-			err = fmt.Errorf("another seol process is holding %s", path)
+		if !noticed && time.Now().After(noticeAt) {
+			noticed = true
+			fmt.Fprintln(os.Stderr, "Waiting for another seol process to release", path)
 		}
-		return nil, err
+		time.Sleep(20 * time.Millisecond)
 	}
 }
 
