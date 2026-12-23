@@ -168,8 +168,9 @@ seol delete PAGE_ID
 Directories and ZIP archives must contain `index.html` at their root. When
 publishing a directory, files and folders whose names start with a dot, such as
 `.env` and `.git`, are left out, and symbolic links or other special files
-stop the publish. Local images in a Markdown file follow the same link rule. If the page remembered for a source has
-expired or been deleted, publishing that source again creates a new page.
+stop the publish. Local images in a Markdown file follow the same link rule. If
+the page remembered for a source has expired or been deleted, publishing that
+source again creates a new page.
 `seol replace` links the page to the new source, so publishing the source that
 used it before creates a new page instead of overwriting the replacement. Use
 relative asset URLs such as `assets/chart.svg`; root-relative URLs such as
@@ -188,7 +189,8 @@ remains the enforcement boundary in the browser; parser validation gives
 publishers an immediate, useful failure instead of a partly working artifact.
 
 Pages expire after one day by default. Supported expiration values include
-`1h`, `1d`, and `7d`; seven days is the maximum. A successful replacement
+`1h`, `1d`, and `7d`; seven days is the maximum unless `SEOL_MAX_EXPIRY` changes
+it. A successful replacement
 refreshes the page from that moment using its selected lifetime. Seol retains
 only the current content; temporary handoff hosting has no version history.
 The CLI keeps a local metadata-only publishing history (page URL, ID, expiry,
@@ -323,7 +325,7 @@ database.
 | Method | Route | Purpose |
 | --- | --- | --- |
 | `POST` | `/api/v1/pages` | Create a page |
-| `GET` | `/api/v1/pages` | List pages |
+| `GET` | `/api/v1/pages` | List the newest active pages, 50 unless `limit` (up to 200) says otherwise. `status=all` adds expired and deleted ones |
 | `GET` | `/api/v1/stats` | Summarize stored pages and content |
 | `GET` | `/api/v1/pages/{id}` | Get metadata |
 | `PUT` | `/api/v1/pages/{id}/content` | Replace content atomically |
@@ -333,10 +335,10 @@ database.
 | `GET` | `/p/{id}/...` | Public page content |
 
 Uploads use `multipart/form-data` with `file` plus optional `title` and
-`expires_in` fields. A create can also send a `Seol-Publish-Key` header, any
-random string of up to 255 characters. Repeating the same upload with the same
-key within 24 hours returns the page it already made. The same key with
-different content gets a `409` with code `PUBLISH_KEY_REUSED` and that page's
+`expires_in` fields. A create can also send a `Seol-Publish-Key` header, a
+random string of up to 255 visible ASCII characters without spaces. Repeating
+the same upload with the same key within 24 hours returns the page it already
+made. The same key with different content gets a `409` with code `PUBLISH_KEY_REUSED` and that page's
 `page_id`. Keys belong to the publisher token and are spent once the page is
 replaced, deleted or expired. The CLI sends one by itself, so publishing a
 source again after a lost reply does not make a second page.
@@ -443,6 +445,9 @@ vendored code are skipped. Files already over the limit are listed in
 `.githooks/token-baseline.txt` and may only shrink. `make check` runs setup too.
 
 CI and the release workflow both run `make check`, so add new checks there.
+
+`tools/bench/run.sh --out FILE` records startup, serving, upload and rendering
+times, and `tools/bench/compare.sh` compares two of those files.
 
 `make check` compares comment counts with `.comment-baseline`. Lower the entry
 when comments are removed. A new file starts at zero, and extra comment lines
