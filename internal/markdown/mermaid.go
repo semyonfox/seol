@@ -2,8 +2,12 @@ package markdown
 
 import (
 	"bytes"
+	"encoding/xml"
+	"errors"
 	"fmt"
+	"io"
 	"strconv"
+	"strings"
 	"sync"
 
 	mermaid "github.com/f1sherb0y/mermaid-go"
@@ -81,13 +85,29 @@ func renderMermaid(src string, seq int) ([]byte, error) {
 }
 
 func containsDisallowedSVG(svg []byte) bool {
-	lower := bytes.Map(func(r rune) rune {
-		if r >= 'A' && r <= 'Z' {
-			return r + 'a' - 'A'
+	if bytes.Contains(bytes.ToLower(svg), []byte("<script")) {
+		return true
+	}
+	// a label may say "JavaScript:" as text, only an attribute can make it a link
+	decoder := xml.NewDecoder(bytes.NewReader(svg))
+	for {
+		token, err := decoder.Token()
+		if errors.Is(err, io.EOF) {
+			return false
 		}
-		return r
-	}, svg)
-	return bytes.Contains(lower, []byte("<script")) || bytes.Contains(lower, []byte("javascript:"))
+		if err != nil {
+			return true
+		}
+		element, ok := token.(xml.StartElement)
+		if !ok {
+			continue
+		}
+		for _, attribute := range element.Attr {
+			if strings.Contains(strings.ToLower(attribute.Value), "javascript:") {
+				return true
+			}
+		}
+	}
 }
 
 // every diagram shares the page's IDs, so without a prefix one reuses another's shadows
