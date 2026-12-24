@@ -34,5 +34,5 @@
 11 internal/app/upload.go
 1 internal/app/xmlscan.go
 1 internal/markdown/highlight.go
-1 internal/markdown/mermaid.go
+2 internal/markdown/mermaid.go
 4 scripts/seol.js
