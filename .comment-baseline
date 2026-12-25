@@ -1,6 +1,7 @@
 5 .env.example
 3 .githooks/pre-commit
 1 .githooks/token-baseline.txt
+2 .github/workflows/ci.yml
 4 .github/workflows/release.yml
 3 assets/landing.js
 1 assets/seol-icon.svg
@@ -35,4 +36,5 @@
 1 internal/app/xmlscan.go
 1 internal/markdown/highlight.go
 2 internal/markdown/mermaid.go
+3 scripts/check-image-contents.sh
 4 scripts/seol.js

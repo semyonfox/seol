@@ -41,13 +41,14 @@ expiry.
 
 Jenkins deploys every push to `main`. The job and its pipeline live in
 `server-stacks` (`jenkins/seol/Jenkinsfile`). It waits for GitHub CI on the
-commit, builds `seol:<short commit>`, smoke-tests a disposable candidate,
+commit, pulls the image CI built, tested and published to GHCR, tags it
+`seol:<short commit>`, smoke-tests a disposable candidate,
 then stops `seol`, renames it to `seol-previous` and starts the new image with
 the same environment, port mapping and `seol-data` volume. If the new
 container fails its health check, the job puts `seol-previous` back. Once the
 public health check and homepage pass, `seol-previous` is removed.
 
-Other branches get CI but are not deployed.
+Other branches get CI through their pull request but are not deployed.
 
 For a clean standalone installation, copy `.env.example` to `.env`, set both
 tokens and the public base URL, then use:
