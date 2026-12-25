@@ -1,7 +1,9 @@
 name: CI
 
 on:
+  # other branches are checked by their pull request
   push:
+    branches: [main]
   pull_request:
 
 permissions:
@@ -10,8 +12,13 @@ permissions:
 jobs:
   test:
     runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
@@ -20,4 +27,22 @@ jobs:
         with:
           node-version: 26
       - run: make check
-      - run: docker build -t seol:test .
+      - name: Build the image
+        run: |
+          docker build -t seol:test \
+            --build-arg VERSION="${GITHUB_SHA::7}" \
+            --label org.opencontainers.image.source="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY" \
+            --label app=seol --label environment=prod --label git-commit="$GITHUB_SHA" .
+          container=$(docker create seol:test)
+          mkdir "$RUNNER_TEMP/image"
+          docker export "$container" | tar -x -C "$RUNNER_TEMP/image" usr/local home data
+          scripts/check-image-contents.sh "$RUNNER_TEMP/image"
+      # the deploy pulls this exact image instead of building it a second time
+      - name: Publish the tested image
+        if: github.event_name == 'push'
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          echo "$GITHUB_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag seol:test "ghcr.io/semyonfox/seol:$GITHUB_SHA"
+          docker push -q "ghcr.io/semyonfox/seol:$GITHUB_SHA"
