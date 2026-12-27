@@ -178,3 +178,13 @@ func BenchmarkRenderHeavyDocument(b *testing.B) {
 		}
 	}
 }
+
+func TestRenderCollectsTheImagePathItEmits(t *testing.T) {
+	res, err := Render([]byte("![a](day\\(1\\).png)\n\n![b](a&amp;b.png)\n\n![c](a&b.png)\n\n![d](dir%5Cfile.png)"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(res.LocalAssets) != 2 || res.LocalAssets[0] != "day(1).png" || res.LocalAssets[1] != "a&b.png" {
+		t.Fatalf("local images = %q", res.LocalAssets)
+	}
+}
