@@ -205,7 +205,7 @@ func collectLocalImages(doc ast.Node) []string {
 		if !ok {
 			return ast.WalkContinue, nil
 		}
-		ref := normalizeLocalAssetRef(string(img.Destination))
+		ref := normalizeLocalAssetRef(string(util.URLEscape(img.Destination, true)))
 		if ref == "" {
 			return ast.WalkContinue, nil
 		}
@@ -220,11 +220,11 @@ func collectLocalImages(doc ast.Node) []string {
 
 func normalizeLocalAssetRef(dest string) string {
 	dest = strings.TrimSpace(dest)
-	if dest == "" || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, "/") || strings.Contains(dest, "\\") {
+	if dest == "" || strings.HasPrefix(dest, "#") || strings.HasPrefix(dest, "/") {
 		return ""
 	}
 	parsed, err := url.Parse(dest)
-	if err != nil || parsed.Scheme != "" || parsed.Host != "" {
+	if err != nil || parsed.Scheme != "" || parsed.Host != "" || strings.Contains(parsed.Path, "\\") {
 		return ""
 	}
 	cleaned := path.Clean(parsed.Path)
