@@ -180,6 +180,8 @@ func addFileToZIP(zw *zip.Writer, root *os.Root, name string) error {
 	if err != nil {
 		return err
 	}
-	_, err = io.Copy(out, in)
+	buf := copyBuffers.Get().(*[32 << 10]byte)
+	_, err = io.CopyBuffer(out, struct{ io.Reader }{in}, buf[:])
+	copyBuffers.Put(buf)
 	return err
 }
