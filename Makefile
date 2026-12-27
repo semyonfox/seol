@@ -1,7 +1,7 @@
 .PHONY: setup build test check format cross-build npm-pack docker
 
 setup:
-	git config core.hooksPath .githooks
+	git --git-dir=.git config core.hooksPath .githooks
 
 build:
 	go build -trimpath -o seol ./cmd/seol
