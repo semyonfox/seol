@@ -63,7 +63,6 @@
     code { font-family:var(--mono); overflow-wrap:anywhere; }
     .snippet { min-width:0; padding:.6rem .6rem .6rem 1.1rem; border-radius:.45rem; background:var(--panel); }
     pre { flex:1 1 12rem; min-width:0; padding-block:.3rem; font:.92rem/1.6 var(--mono); white-space:pre-wrap; overflow-wrap:anywhere; }
-    /* keeps an option on one line, and still wraps it when text is huge */
     pre span { display:inline-block; }
     .status { flex-basis:100%; }
     .status:empty { display:none; }
