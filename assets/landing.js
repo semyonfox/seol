@@ -161,36 +161,18 @@
 
   const demo = document.getElementById("demo");
   if (demo) {
-    const source = document.getElementById("source");
-    const command = document.getElementById("demo-command");
-    const expired = document.getElementById("expired");
-    const tips = {
-      "report.html": "Keep the HTML file self-contained.",
-      "./report": "Put index.html at the root of the folder.",
-      "notes.md": "Seol turns Markdown into HTML on your device.",
-      "site.zip": "Put index.html at the root of the ZIP archive.",
-    };
-
     function updateExample() {
       const expiry = demo.querySelector("input[name=expiry]:checked");
-      const duration = expiry.parentElement.textContent;
-      command.textContent = "seol publish --expires " + expiry.value + " " + source.value;
-      document.getElementById("source-tip").textContent = tips[source.value];
+      document.getElementById("demo-expiry").textContent = expiry.value;
       document.getElementById("headline-time").textContent = expiry.dataset.phrase;
-      document.getElementById("postmark-time").textContent = duration.toUpperCase();
-      document.getElementById("preview-time").textContent = duration;
+      document.getElementById("postmark-time").textContent = expiry.parentElement.textContent.toUpperCase();
       demo.querySelector(".status").textContent = "";
     }
 
-    source.addEventListener("change", updateExample);
     for (const radio of demo.querySelectorAll("input[name=expiry]")) {
       radio.addEventListener("change", updateExample);
     }
-    expired.addEventListener("change", () => {
-      document.getElementById("active-view").hidden = expired.checked;
-      document.getElementById("expired-view").hidden = !expired.checked;
-    });
     updateExample();
-    demo.hidden = false;
+    demo.querySelector(".lifetime").hidden = false;
   }
 })();
