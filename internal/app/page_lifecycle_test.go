@@ -121,6 +121,36 @@ func TestRestartKeepsStoredTTL(t *testing.T) {
 	}
 }
 
+func TestReplaceRespectsALoweredMaximum(t *testing.T) {
+	cfg := Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token", MaxExpiry: expiryUnlimited}
+	s, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	web := httptest.NewServer(s.httpServer.Handler)
+	week := uploadTestFile(t, web.URL, "page.html", []byte("<h1>week</h1>"), "7d")
+	forever := uploadTestFile(t, web.URL, "page.html", []byte("<h1>forever</h1>"), "never")
+	web.Close()
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	cfg.DefaultExpiry, cfg.MaxExpiry = time.Minute, time.Hour
+	s, err = New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, s)
+	web = httptest.NewServer(s.httpServer.Handler)
+	defer web.Close()
+	for _, p := range []page{week, forever} {
+		replaced := replaceTestFile(t, web.URL, p.ID, []byte("<h1>second</h1>"))
+		if replaced.TTLSeconds != 3600 || replaced.ExpiresAt == nil {
+			t.Errorf("ttl %d after replacing a page published with ttl %d, want 3600", replaced.TTLSeconds, p.TTLSeconds)
+		}
+	}
+}
+
 func TestRenewedPageSurvivesAStaleExpiryRead(t *testing.T) {
 	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "test-token"})
 	if err != nil {

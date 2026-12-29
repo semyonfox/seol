@@ -603,15 +603,16 @@ func TestExpiredPageReturnsGone(t *testing.T) {
 	resp.Body.Close()
 }
 
-func TestRejectsExpiryBeyondPublicMaximum(t *testing.T) {
-	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "http://test", UploadToken: "test-token"})
+func TestExpiryMustBePositiveAndWithinPublicMaximum(t *testing.T) {
+	s, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "http://test", UploadToken: "test-token", UploadsPerMinute: 10})
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer s.Close()
 	web := httptest.NewServer(s.httpServer.Handler)
 	defer web.Close()
-	for _, expiry := range []string{"8d", "never"} {
+	uploadTestFile(t, web.URL, "page.html", []byte("hello"), "7d")
+	for _, expiry := range []string{"604801s", "8d", "never", "0s", "-1h"} {
 		resp := rawUpload(t, web.URL, "page.html", []byte("hello"), expiry)
 		if resp.StatusCode != http.StatusBadRequest {
 			t.Fatalf("expiry %q status=%d", expiry, resp.StatusCode)
