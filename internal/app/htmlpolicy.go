@@ -257,9 +257,12 @@ func classicScriptType(value string) bool {
 	}
 }
 
-// strip control characters before titles reach terminals through seol list
+// strip control and text direction characters, so a title can't drive a terminal or read as something it isn't
 func cleanTitle(value string) string {
 	value = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Bidi_Control, r) {
+			return -1
+		}
 		if unicode.IsControl(r) {
 			return ' '
 		}
