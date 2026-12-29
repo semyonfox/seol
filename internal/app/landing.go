@@ -50,14 +50,15 @@ var landingPageTemplate = template.Must(template.New("landing").Parse(`<!doctype
       <h2 id="demo-title">Try an example</h2>
       <p class="note">Build a command here. Nothing is uploaded, and this page does not check the server's expiry limits.</p>
       <div class="options">
-        <label for="source">Sample file
+        <div>
+          <label for="source">Sample file</label>
           <select id="source">
             <option value="report.html">report.html</option>
             <option value="./report">./report/</option>
             <option value="notes.md">notes.md</option>
             <option value="site.zip">site.zip</option>
           </select>
-        </label>
+        </div>
         <fieldset>
           <legend>Link lifetime</legend>
           <div class="durations">
@@ -92,8 +93,8 @@ var landingPageTemplate = template.Must(template.New("landing").Parse(`<!doctype
           </div>
           <div id="reader-view" aria-live="polite" aria-atomic="true">
             <div id="active-view">
-              <h3>A walk to the lighthouse</h3>
-              <p>Meet at the pier. Follow the coastal path past the cottages to the lighthouse, then take the same path back.</p>
+              <h3>Book club, week 3</h3>
+              <p>Read chapters 7 to 9 before Thursday. Bring one question and a page you would like to read aloud.</p>
             </div>
             <div id="expired-view" hidden>
               <h3>Link unavailable</h3>
