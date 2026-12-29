@@ -1,12 +1,15 @@
 package markdown
 
 import (
+	"bufio"
 	"bytes"
 	"html"
 	"net/url"
 	"path"
 	"strings"
 	"sync"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/semyonfox/seol/assets"
 	"github.com/yuin/goldmark"
@@ -240,28 +243,63 @@ func normalizeLocalAssetRef(dest string) string {
 }
 
 func plainText(node ast.Node, source []byte) string {
-	var buf bytes.Buffer
+	var text strings.Builder
+	afterImage := false
+	add := func(value string) {
+		if first, _ := utf8.DecodeRuneInString(value); afterImage && isWordRune(first) {
+			text.WriteByte(' ')
+		}
+		afterImage = afterImage && value == ""
+		text.WriteString(value)
+	}
+	addMarkdown := func(write func(util.BufWriter, []byte), value []byte) {
+		var escaped bytes.Buffer
+		out := bufio.NewWriter(&escaped)
+		write(out, value)
+		_ = out.Flush()
+		add(html.UnescapeString(escaped.String()))
+	}
 	_ = ast.Walk(node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
-		if !entering {
+		if !entering || n == node {
 			return ast.WalkContinue, nil
 		}
 		switch v := n.(type) {
+		case *ast.Image:
+			last, _ := utf8.DecodeLastRuneInString(text.String())
+			besideWord := afterImage || isWordRune(last)
+			alt := plainText(v, source)
+			if alt != "" && besideWord {
+				text.WriteByte(' ')
+			}
+			text.WriteString(alt)
+			afterImage = alt != "" || besideWord
+			return ast.WalkSkipChildren, nil
 		case *ast.Text:
-			buf.Write(v.Segment.Value(source))
-			if v.SoftLineBreak() {
-				buf.WriteByte(' ')
+			addMarkdown(gmhtml.DefaultWriter.Write, v.Segment.Value(source))
+			if v.SoftLineBreak() || v.HardLineBreak() {
+				add(" ")
+			}
+		case *ast.AutoLink:
+			addMarkdown(gmhtml.DefaultWriter.RawWrite, v.Label(source))
+		case *ast.RawHTML:
+			if allowedTag(v, source) == "<br />" {
+				add(" ")
 			}
 		case *ast.CodeSpan:
 			for c := v.FirstChild(); c != nil; c = c.NextSibling() {
 				if t, ok := c.(*ast.Text); ok {
-					buf.Write(t.Segment.Value(source))
+					addMarkdown(gmhtml.DefaultWriter.RawWrite, t.Segment.Value(source))
 				}
 			}
 			return ast.WalkSkipChildren, nil
 		}
 		return ast.WalkContinue, nil
 	})
-	return buf.String()
+	return text.String()
+}
+
+func isWordRune(r rune) bool {
+	return unicode.IsLetter(r) || unicode.IsMark(r) || unicode.IsNumber(r)
 }
 
 func firstNonEmpty(values ...string) string {

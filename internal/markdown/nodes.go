@@ -52,19 +52,18 @@ func (r *safeHTMLRenderer) RegisterFuncs(reg renderer.NodeRendererFuncRegisterer
 	reg.Register(ast.KindHTMLBlock, r.renderHTMLBlock)
 }
 
-func (r *safeHTMLRenderer) renderRawHTML(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
-	if !entering {
-		return ast.WalkSkipChildren, nil
-	}
-	n := node.(*ast.RawHTML)
+func allowedTag(n *ast.RawHTML, source []byte) string {
 	var raw bytes.Buffer
 	for i := 0; i < n.Segments.Len(); i++ {
 		seg := n.Segments.At(i)
 		raw.Write(seg.Value(source))
 	}
-	key := strings.ToLower(strings.TrimSpace(raw.String()))
-	if safe, ok := allowedExactTags[key]; ok {
-		_, _ = w.WriteString(safe)
+	return allowedExactTags[strings.ToLower(strings.TrimSpace(raw.String()))]
+}
+
+func (r *safeHTMLRenderer) renderRawHTML(w util.BufWriter, source []byte, node ast.Node, entering bool) (ast.WalkStatus, error) {
+	if entering {
+		_, _ = w.WriteString(allowedTag(node.(*ast.RawHTML), source))
 	}
 	return ast.WalkSkipChildren, nil
 }
