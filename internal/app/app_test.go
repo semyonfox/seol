@@ -737,7 +737,7 @@ func TestExtractsAndUpdatesTitleAndExpiry(t *testing.T) {
 	defer s.Close()
 	web := httptest.NewServer(s.httpServer.Handler)
 	defer web.Close()
-	p := uploadTestFile(t, web.URL, "report.html", []byte("<!doctype html><title>  Useful &amp; Small  </title>"), "1h")
+	p := uploadTestFile(t, web.URL, "report.html", []byte("<!doctype html><title>  Useful &amp;&#x202e; Sm\u2066all  </title>"), "1h")
 	if p.Title != "Useful & Small" {
 		t.Fatalf("title = %q", p.Title)
 	}
