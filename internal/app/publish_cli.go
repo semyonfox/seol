@@ -107,8 +107,12 @@ func uploadCommand(method, id string, args []string) error {
 			return err
 		}
 		method, id = http.MethodPut, created
-		if status, responseBody, err = send(); err != nil {
-			return err
+		status, responseBody, err = send()
+		if err == nil && status != http.StatusOK {
+			err = uploadRefused(status, responseBody)
+		}
+		if err != nil {
+			return fmt.Errorf("found page %s from the earlier publish, but updating it may have failed. publish the same source again without --new to finish. --new would make another page: %w", created, err)
 		}
 	}
 	expected := http.StatusCreated
@@ -116,7 +120,7 @@ func uploadCommand(method, id string, args []string) error {
 		expected = http.StatusOK
 	}
 	if status != expected {
-		return fmt.Errorf("request failed (%d %s): %s", status, http.StatusText(status), printable(strings.TrimSpace(string(responseBody))))
+		return uploadRefused(status, responseBody)
 	}
 	var p page
 	if err = json.Unmarshal(responseBody, &p); err != nil {
@@ -161,6 +165,10 @@ func uploadCommand(method, id string, args []string) error {
 		fmt.Printf("%s: %s\nID: %s\nExpires: %s\n", action, p.URL, p.ID, expiryDisplay(p.ExpiresAt))
 	}
 	return nil
+}
+
+func uploadRefused(status int, body []byte) error {
+	return fmt.Errorf("request failed (%d %s): %s", status, http.StatusText(status), printable(strings.TrimSpace(string(body))))
 }
 
 type errorReply struct {
@@ -272,7 +280,7 @@ func lostReply(method string, err error) error {
 	if err == nil || method != http.MethodPost || (errors.As(err, &network) && network.Op == "dial") {
 		return err
 	}
-	return fmt.Errorf("the server may have created the page but its reply was lost. publish the same source again within a day to get it back. a server older than this CLI makes a second page, so check seol list there first: %w", err)
+	return fmt.Errorf("the server may have created the page but its reply was lost. run the same command again within a day to get it back, and keep --new if you used it. a server older than this CLI makes a second page, so check seol list there first: %w", err)
 }
 
 // omit hidden directory entries so .env files and Git metadata stay out of public uploads
