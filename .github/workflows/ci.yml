@@ -28,6 +28,7 @@ jobs:
           node-version: 26
       - run: make check
       - name: Build the image
+        shell: bash
         run: |
           docker build -t seol:test \
             --build-arg VERSION="${GITHUB_SHA::7}" \
@@ -35,7 +36,7 @@ jobs:
             --label app=seol --label environment=prod --label git-commit="$GITHUB_SHA" .
           container=$(docker create seol:test)
           mkdir "$RUNNER_TEMP/image"
-          docker export "$container" | tar -x -C "$RUNNER_TEMP/image" usr/local home data
+          docker export "$container" | { tar -x -C "$RUNNER_TEMP/image" usr/local home data && cat > /dev/null; }
           scripts/check-image-contents.sh "$RUNNER_TEMP/image"
       # the deploy pulls this exact image instead of building it a second time
       - name: Publish the tested image

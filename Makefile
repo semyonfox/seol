@@ -11,7 +11,7 @@ test:
 
 check: setup
 	.githooks/pre-commit --all
-	@unformatted="$$(gofmt -l .)"; \
+	@unformatted="$$(gofmt -l .)" || exit 1; \
 	test -z "$$unformatted" || { echo "Run 'make format' to format:" >&2; echo "$$unformatted" >&2; exit 1; }
 	go run ./scripts/commentlint
 	./scripts/deadcode.sh
