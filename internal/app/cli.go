@@ -246,16 +246,37 @@ func ExpiryCLI(args []string) error {
 	if err != nil {
 		return err
 	}
+	var p page
+	replyErr := json.Unmarshal(body, &p)
+	if replyErr == nil && p.ID == safeID && confirmsExpiry(p) {
+		server := strings.TrimSuffix(endpoint, "/api/v1/pages/"+safeID)
+		err = updateClientPageState(func(state *clientPageState) {
+			state.setExpiry(server, safeID, p.ExpiresAt)
+		})
+		if err != nil {
+			fmt.Fprintln(os.Stderr, "expiry changed but local history could not be updated:", err)
+		}
+	} else {
+		fmt.Fprintln(os.Stderr, "The server accepted the change, but its reply does not confirm the new expiry, so local history was left as it was. Check it with: seol info", safeID)
+	}
 	if *flags.json {
 		fmt.Println(strings.TrimSpace(string(body)))
 		return nil
 	}
-	var p page
-	if err := json.Unmarshal(body, &p); err != nil {
-		return err
+	if replyErr != nil {
+		return replyErr
 	}
 	fmt.Printf("Expires: %s\n", expiryDisplay(p.ExpiresAt))
 	return nil
+}
+
+func confirmsExpiry(p page) bool {
+	if p.ExpiresAt == nil {
+		neverExpires := p.TTLSeconds < 0
+		return neverExpires
+	}
+	_, err := time.Parse(time.RFC3339, *p.ExpiresAt)
+	return err == nil
 }
 
 func clientRequest(method, url, token string, body []byte) ([]byte, error) {
