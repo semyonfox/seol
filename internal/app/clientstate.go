@@ -170,6 +170,16 @@ func (s *clientPageState) unlinkPage(server, id, keepKey string) (sources []stri
 	return sources
 }
 
+func (s *clientPageState) setExpiry(server, id string, expiresAt *string) {
+	for key, entry := range s.History {
+		onServer, stillLinked := strings.HasPrefix(key, server+"\n"), s.Pages[key] == id
+		if onServer && stillLinked && entry.ID == id {
+			entry.ExpiresAt = expiresAt
+			s.History[key] = entry
+		}
+	}
+}
+
 // keep link metadata locally without retaining uploaded content (ADR-0003)
 type clientPageEntry struct {
 	ID          string  `json:"id"`

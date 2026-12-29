@@ -395,6 +395,49 @@ func TestPublishAfterDeletionCreatesANewPage(t *testing.T) {
 	}
 }
 
+func TestExpiryChangeReachesLocalHistory(t *testing.T) {
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	t.Setenv("SEOL_TOKEN", "publisher-token")
+	server, err := New(Config{DataDir: t.TempDir(), PublicBaseURL: "https://pages.test", UploadToken: "publisher-token"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	closeTestServer(t, server)
+	web := httptest.NewServer(server.httpServer.Handler)
+	defer web.Close()
+	t.Setenv("SEOL_SERVER", web.URL)
+	source := filepath.Join(t.TempDir(), "report.html")
+	if err := os.WriteFile(source, []byte("<h1>one</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := UploadCLI([]string{"--quiet", "--expires", "1h", source}); err != nil {
+		t.Fatal(err)
+	}
+	key, otherKey := pageStateKey(t, web.URL, source), pageStateKey(t, "https://other.example", source)
+	published := mustLoadClientPageState(t).History[key]
+	if err := updateClientPageState(func(state *clientPageState) {
+		state.Pages[otherKey], state.History[otherKey] = published.ID, published
+	}); err != nil {
+		t.Fatal(err)
+	}
+	for _, args := range [][]string{{"3d"}, {"2d", "--json"}} {
+		if err := ExpiryCLI(append([]string{published.ID}, args...)); err != nil {
+			t.Fatal(err)
+		}
+		page, err := server.getPageRecord(published.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		history := mustLoadClientPageState(t).History
+		if got := history[key].ExpiresAt; *got != *page.ExpiresAt {
+			t.Errorf("%v: history says %s, server says %s", args, *got, *page.ExpiresAt)
+		}
+		if got := history[otherKey].ExpiresAt; *got != *published.ExpiresAt {
+			t.Errorf("%v: another server's entry changed to %s", args, *got)
+		}
+	}
+}
+
 func TestDirectoryPublishSkipsHiddenFiles(t *testing.T) {
 	dir := t.TempDir()
 	for name, content := range map[string]string{
