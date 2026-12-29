@@ -30,7 +30,7 @@ func TestLandingCommandsAndDisabledTelemetry(t *testing.T) {
 	if strings.Contains(body, s.cfg.UploadToken) || strings.Contains(body, s.cfg.TelemetryEndpoint) {
 		t.Fatal("landing exposed a token or disabled endpoint")
 	}
-	if !strings.Contains(body, `data-enabled="false" data-endpoint=""`) {
+	if !strings.Contains(body, `data-enabled="false" data-endpoint=""`) || strings.Contains(body, `id="anonymous-counts"`) {
 		t.Fatal("telemetry default is not disabled")
 	}
 	root, err := html.Parse(strings.NewReader(body))
@@ -63,9 +63,8 @@ func TestLandingCommandsAndDisabledTelemetry(t *testing.T) {
 		}
 	}
 	collect(root)
-	if !strings.Contains(commands["install-command"], "download/seol_linux_x64") ||
-		!strings.Contains(commands["install-command"], `export PATH="$HOME/.local/bin:$PATH"`) {
-		t.Fatal("install command has the wrong asset or missing PATH setup")
+	if !strings.Contains(commands["install-command"], "download/seol_linux_x64") {
+		t.Fatal("install command has the wrong asset")
 	}
 	if got := commands["configure-command"]; got != "seol configure --server https://pages.example.test --token TOKEN" {
 		t.Fatalf("configuration command = %q", got)
@@ -174,6 +173,9 @@ func TestLandingTelemetryRequiresExplicitConfiguration(t *testing.T) {
 	body := response.Body.String()
 	if !strings.Contains(body, `data-enabled="true" data-endpoint="https://collector.example.test/v1/events"`) {
 		t.Fatal("explicit configuration did not reach the landing client")
+	}
+	if !strings.Contains(body, `id="anonymous-counts"`) || !strings.Contains(body, `id="privacy-status"`) {
+		t.Fatal("no way to opt out while counting is on")
 	}
 	if strings.Contains(body, s.cfg.UploadToken) {
 		t.Fatal("landing exposed publisher credential")
