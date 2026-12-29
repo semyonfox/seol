@@ -122,6 +122,7 @@
   for (const button of document.querySelectorAll("[data-copy]")) {
     const code = document.getElementById(button.dataset.copy);
     if (!code) continue;
+    const countCopy = button.dataset.copy !== "demo-command";
     const status = document.createElement("p");
     status.className = "status";
     status.setAttribute("role", "status");
@@ -129,12 +130,20 @@
     status.setAttribute("aria-atomic", "true");
     code.closest(".snippet").append(status);
     button.hidden = false;
+    let attempts = 0;
+    let reported = 0;
     button.addEventListener("click", async () => {
+      const text = code.textContent;
+      const attempt = ++attempts;
       try {
-        await navigator.clipboard.writeText(code.textContent);
+        await navigator.clipboard.writeText(text);
+        if (attempt < reported || text !== code.textContent) return;
+        reported = attempt;
         status.textContent = "Copied. Paste into your terminal or conversation.";
-        emit("count", "action_completed");
+        if (countCopy) emit("count", "action_completed");
       } catch {
+        if (attempt < reported || text !== code.textContent) return;
+        reported = attempt;
         const selection = window.getSelection();
         if (selection) {
           const range = document.createRange();
@@ -145,8 +154,43 @@
         } else {
           status.textContent = "Automatic copy is unavailable. Select the text and use your browser's Copy command.";
         }
-        emit("error", "permission_failed");
+        if (countCopy) emit("error", "permission_failed");
       }
     });
+  }
+
+  const demo = document.getElementById("demo");
+  if (demo) {
+    const source = document.getElementById("source");
+    const command = document.getElementById("demo-command");
+    const expired = document.getElementById("expired");
+    const tips = {
+      "report.html": "Keep the HTML file self-contained.",
+      "./report": "Put index.html at the root of the folder.",
+      "notes.md": "Seol turns Markdown into HTML on your device.",
+      "site.zip": "Put index.html at the root of the ZIP archive.",
+    };
+
+    function updateExample() {
+      const expiry = demo.querySelector("input[name=expiry]:checked");
+      const duration = expiry.parentElement.textContent;
+      command.textContent = "seol publish --expires " + expiry.value + " " + source.value;
+      document.getElementById("source-tip").textContent = tips[source.value];
+      document.getElementById("headline-time").textContent = expiry.dataset.phrase;
+      document.getElementById("postmark-time").textContent = duration.toUpperCase();
+      document.getElementById("preview-time").textContent = duration;
+      demo.querySelector(".status").textContent = "";
+    }
+
+    source.addEventListener("change", updateExample);
+    for (const radio of demo.querySelectorAll("input[name=expiry]")) {
+      radio.addEventListener("change", updateExample);
+    }
+    expired.addEventListener("change", () => {
+      document.getElementById("active-view").hidden = expired.checked;
+      document.getElementById("expired-view").hidden = !expired.checked;
+    });
+    updateExample();
+    demo.hidden = false;
   }
 })();
