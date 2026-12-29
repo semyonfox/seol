@@ -28,13 +28,16 @@ func publishWithKey(t *testing.T, server *Server, token, key, content string) (s
 	writer := multipart.NewWriter(&body)
 	part, err := writer.CreateFormFile("file", "page.html")
 	if err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return 0, ""
 	}
 	if _, err := part.Write([]byte(content)); err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return 0, ""
 	}
 	if err := writer.Close(); err != nil {
-		t.Fatal(err)
+		t.Error(err)
+		return 0, ""
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/pages", &body)
 	req.Header.Set("Content-Type", writer.FormDataContentType())
@@ -49,19 +52,26 @@ func publishWithKey(t *testing.T, server *Server, token, key, content string) (s
 		} `json:"error"`
 	}
 	if err := json.Unmarshal(recorder.Body.Bytes(), &reply); err != nil {
-		t.Fatalf("status %d, body %q: %v", recorder.Code, recorder.Body, err)
+		t.Errorf("status %d, body %q: %v", recorder.Code, recorder.Body, err)
+		return recorder.Code, ""
 	}
-	return recorder.Code, reply.ID + reply.Error.PageID
+	if recorder.Code == http.StatusConflict {
+		return recorder.Code, reply.Error.PageID
+	}
+	return recorder.Code, reply.ID
 }
 
 func TestPublishKeyReturnsThePageItMade(t *testing.T) {
 	dir := t.TempDir()
 	server := openKeyServer(t, dir, "first-token")
-	_, id := publishWithKey(t, server, "first-token", "key", "<p>one</p>")
+	status, id := publishWithKey(t, server, "first-token", "key", "<p>one</p>")
+	if status != http.StatusCreated || id == "" {
+		t.Fatalf("first publish: status %d page %q", status, id)
+	}
 	expect := func(label string, server *Server, token, key, content string, wantStatus int, wantSame bool) string {
 		t.Helper()
 		status, got := publishWithKey(t, server, token, key, content)
-		if status != wantStatus || (got == id) != wantSame {
+		if status != wantStatus || got == "" || (got == id) != wantSame {
 			t.Fatalf("%s: status %d page %q, first page %q", label, status, got, id)
 		}
 		return got
@@ -99,15 +109,20 @@ func TestPublishKeyReturnsThePageItMade(t *testing.T) {
 func TestConcurrentPublishesWithOneKeyMakeOnePage(t *testing.T) {
 	server := openKeyServer(t, t.TempDir(), "test-token")
 	closeTestServer(t, server)
-	ids := make([]string, 8)
+	var replies [8]struct {
+		status int
+		id     string
+	}
 	var wg sync.WaitGroup
-	for i := range ids {
-		wg.Go(func() { _, ids[i] = publishWithKey(t, server, "test-token", "key", "<p>one</p>") })
+	for i := range replies {
+		wg.Go(func() {
+			replies[i].status, replies[i].id = publishWithKey(t, server, "test-token", "key", "<p>one</p>")
+		})
 	}
 	wg.Wait()
-	for _, id := range ids {
-		if id == "" || id != ids[0] {
-			t.Fatalf("pages = %q, want one", ids)
+	for i, reply := range replies {
+		if reply.status != http.StatusCreated || reply.id == "" || reply.id != replies[0].id {
+			t.Errorf("publish %d: status %d page %q, first page %q", i+1, reply.status, reply.id, replies[0].id)
 		}
 	}
 }
@@ -145,5 +160,10 @@ func TestPublishRecoversThePageAfterALostReply(t *testing.T) {
 	state := mustLoadClientPageState(t)
 	if pages != 1 || version != 2 || state.Pages[pageStateKey(t, web.URL, source)] != id || len(state.PendingKeys) != 0 {
 		t.Fatalf("pages = %d, version = %d, state = %+v, want the lost page %s updated", pages, version, state, id)
+	}
+	recorder := httptest.NewRecorder()
+	server.httpServer.Handler.ServeHTTP(recorder, httptest.NewRequest(http.MethodGet, "/p/"+id+"/", nil))
+	if recorder.Code != http.StatusOK || recorder.Body.String() != "<p>two</p>" {
+		t.Fatalf("recovered page: status %d, body %q, want the changed source", recorder.Code, recorder.Body)
 	}
 }
