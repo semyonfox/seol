@@ -188,3 +188,20 @@ func TestRenderCollectsTheImagePathItEmits(t *testing.T) {
 		t.Fatalf("local images = %q", res.LocalAssets)
 	}
 }
+
+func TestRenderHeadingTextMatchesBody(t *testing.T) {
+	heading := "![Logo](logo.png)Tea![Cup](cup.png),<br>`&lt;` &lt; \\*Caf&eacute;\\*  \n<https://example.org/a>"
+	res, err := Render([]byte("---\ntoc: true\n---\n\n"+heading+"\n===\n\n"+heading+"\n---\n"), Options{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "Logo Tea Cup, &lt; < *Café* https://example.org/a"; res.Title != want {
+		t.Fatalf("title = %q, want %q", res.Title, want)
+	}
+	escaped := "Logo Tea Cup, &amp;lt; &lt; *Café* https://example.org/a</"
+	for _, tag := range []string{"title>", "h1>", "a>"} {
+		if !strings.Contains(string(res.HTML), escaped+tag) {
+			t.Errorf("heading text missing before </%s", tag)
+		}
+	}
+}

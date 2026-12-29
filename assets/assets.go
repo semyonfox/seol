@@ -16,3 +16,9 @@ var LandingJS []byte
 
 //go:embed markdown.css
 var MarkdownCSS string
+
+//go:embed landing.css
+var LandingCSS string
+
+//go:embed landing-stamp.svg
+var LandingStampSVG string
