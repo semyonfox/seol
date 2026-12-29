@@ -28,6 +28,7 @@ jobs:
           node-version: 26
       - run: make check
       - name: Build the image
+        shell: bash
         run: |
           docker build -t seol:test \
             --build-arg VERSION="${GITHUB_SHA::7}" \
