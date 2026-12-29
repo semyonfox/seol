@@ -87,9 +87,9 @@ This error means the page contains something Seol blocks. Remove the markup name
 Install and connect Seol first, then give your agent this request:
 
 ```text
-Create a static site for the result.
-Publish it with: seol publish --quiet DIRECTORY
-Return the shareable URL.
+Build a static site for the result.
+Run: seol publish --quiet DIRECTORY
+Reply with the link.
 Do not include private data.
 ```
 
