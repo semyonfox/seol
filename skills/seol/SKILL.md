@@ -18,14 +18,15 @@ Publish only when requested; this is an external side effect.
 
 ```bash
 seol publish --quiet PATH
-# Optional: --expires 7d --title "Title"
+# Optional flags such as --expires 7d and --title "Title" go before PATH
 # Local Markdown-to-HTML preview without uploading:
-seol render notes.md -o notes.html
+seol render -o notes.html notes.md
 ```
 
 Omit `--expires` for the one-day default unless the user requests another
-duration; seven days is the maximum. Publishing requires the configured server
-token. If the server is not configured, ask the user to run:
+duration. Seven days is the usual maximum, but the server can change both limits.
+Publishing requires the configured server token. If the server is not configured,
+ask the user to run:
 
 ```bash
 seol configure --server URL --token TOKEN

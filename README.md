@@ -134,7 +134,7 @@ seol publish report.html
 seol publish notes.md
 
 # Render Markdown locally without uploading
-seol render notes.md -o notes.html
+seol render -o notes.html notes.md
 
 # A complete site; the CLI creates the ZIP automatically
 seol publish --title "Benchmark" --expires 7d ./report-site
@@ -340,8 +340,15 @@ random string of up to 255 visible ASCII characters without spaces. Repeating
 the same upload with the same key within 24 hours returns the page it already
 made. The same key with different content gets a `409` with code `PUBLISH_KEY_REUSED` and that page's
 `page_id`. Keys belong to the publisher token and are spent once the page is
-replaced, deleted or expired. The CLI sends one by itself, so publishing a
-source again after a lost reply does not make a second page.
+replaced, deleted or expired. The CLI saves a key for each source path and server
+before it uploads. After a lost reply, publishing that source again within 24
+hours recovers the page. Repeat `--new` if you used it, or the source's existing
+page is updated instead. If the retry finds the lost page but fails to update it,
+publish without `--new`. After 24 hours a retry makes a second page, even if the
+first lasts longer and is still live. The same happens if the saved key is gone,
+such as on another machine or after clearing Seol's local state, or if the server
+is older than 3.2.0 and ignores the header. Check `seol list` first in those cases.
+See [ADR-0004](docs/adr/0004-publish-keys.md).
 
 ```bash
 curl -F "file=@site.zip" \
@@ -431,7 +438,9 @@ operational and security logs remain separate.
 ## Development
 
 Requires the Go version in `go.mod`. Bump it there and in the `Dockerfile`, where
-an older image fails the build.
+an older image fails the build. `make check` also needs Node.js 18+ and npm, plus
+cgo and a C compiler on Linux. Run it online once first, as it downloads
+[deadcode](scripts/deadcode.sh) separately.
 
 ```bash
 make setup
@@ -454,10 +463,8 @@ when comments are removed. A new file starts at zero, and extra comment lines
 require a baseline change that reviewers can see. Short comments can record a
 local decision. Longer decisions belong in [docs/adr/](docs/adr/).
 
-Tests cover authentication, HTML publication, ZIP assets, traversal rejection,
-expiry, statistics, CSP containment, same-source updates, cache validation,
-atomic replacement, deletion, and post-delete access. `make cross-build`
-compiles every release target and `make npm-pack` validates the npm package.
+`make cross-build` compiles every release target and `make npm-pack` validates
+the npm package.
 
 ## Scope
 
