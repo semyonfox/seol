@@ -85,7 +85,7 @@ var landingPageTemplate = template.Must(template.New("landing").Parse(`<!doctype
       <p>It can publish for you once Seol is set up. For regular use, add the <a href="https://github.com/semyonfox/seol/blob/main/docs/guide.md#agents">Seol skill</a>.</p>
     </div>
     <div class="snippet"><pre><code id="handoff-command">Create a static site for the result.
-Publish it with: seol publish <span>--quiet</span> DIRECTORY
+Publish it with: seol publish --quiet DIRECTORY
 Return the shareable URL.
 Do not include private data.</code></pre><button type="button" data-copy="handoff-command" aria-label="Copy agent request" hidden><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.25" y="5.25" width="9" height="9" rx="1.5"/><path d="M2 10H1.5V3A1.5 1.5 0 0 1 3 1.5h7v1"/></svg>Copy</button></div>
   </section>
