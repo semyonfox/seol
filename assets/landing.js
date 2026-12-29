@@ -158,21 +158,4 @@
       }
     });
   }
-
-  const demo = document.getElementById("demo");
-  if (demo) {
-    function updateExample() {
-      const expiry = demo.querySelector("input[name=expiry]:checked");
-      document.getElementById("demo-expiry").textContent = expiry.value;
-      document.getElementById("headline-time").textContent = expiry.dataset.phrase;
-      document.getElementById("postmark-time").textContent = expiry.parentElement.textContent.toUpperCase();
-      demo.querySelector(".status").textContent = "";
-    }
-
-    for (const radio of demo.querySelectorAll("input[name=expiry]")) {
-      radio.addEventListener("change", updateExample);
-    }
-    updateExample();
-    demo.querySelector(".lifetime").hidden = false;
-  }
 })();

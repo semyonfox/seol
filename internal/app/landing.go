@@ -35,18 +35,10 @@ var landingPageTemplate = template.Must(template.New("landing").Parse(`<!doctype
 <main id="main-content" tabindex="-1">
   <header class="hero">
     <div>
-      <h1>Share a page<br><span id="headline-time">for a day</span></h1>
+      <h1>Share a page<br>for a day</h1>
       <p class="intro">Turn a report or folder into a temporary public link from your terminal.</p>
       <div class="example" id="demo">
-        <div class="lifetime" hidden>
-          <span id="lifetime-label">Expires in</span>
-          <div class="durations" role="radiogroup" aria-labelledby="lifetime-label">
-            <label><input type="radio" name="expiry" value="1h" data-phrase="for an hour">1 hour</label>
-            <label><input type="radio" name="expiry" value="1d" data-phrase="for a day" checked>1 day</label>
-            <label><input type="radio" name="expiry" value="7d" data-phrase="for a week">7 days</label>
-          </div>
-        </div>
-        <div class="snippet"><pre aria-live="polite" aria-atomic="true"><code id="demo-command">seol publish <span>--expires <span id="demo-expiry">1d</span></span> report.html</code></pre><button type="button" data-copy="demo-command" aria-label="Copy publish command" hidden><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.25" y="5.25" width="9" height="9" rx="1.5"/><path d="M2 10H1.5V3A1.5 1.5 0 0 1 3 1.5h7v1"/></svg>Copy</button></div>
+        <div class="snippet"><pre><code id="demo-command">seol publish <span>--expires 1d</span> report.html</code></pre><button type="button" data-copy="demo-command" aria-label="Copy publish command" hidden><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5"><rect x="5.25" y="5.25" width="9" height="9" rx="1.5"/><path d="M2 10H1.5V3A1.5 1.5 0 0 1 3 1.5h7v1"/></svg>Copy</button></div>
       </div>
       <p class="warning">Anyone with the link can see it until it expires. Don't publish passwords or private data.</p>
     </div>
