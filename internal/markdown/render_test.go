@@ -195,6 +195,10 @@ func TestRenderHeadingTextMatchesBody(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if len(res.Warnings) != 1 || !strings.Contains(res.Warnings[0], "images in the main heading use alt text only") {
+		t.Fatalf("warnings = %v, want one warning about the omitted heading images", res.Warnings)
+	}
+
 	if want := "Logo Tea Cup, &lt; < *Café* https://example.org/a"; res.Title != want {
 		t.Fatalf("title = %q, want %q", res.Title, want)
 	}

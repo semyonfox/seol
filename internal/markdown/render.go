@@ -68,14 +68,22 @@ func Render(source []byte, opts Options) (Result, error) {
 	reader := text.NewReader(body)
 	doc := md.Parser().Parse(reader)
 
+	var warnings []string
 	firstH1, h1Node := extractLeadingH1(doc, body)
 	if h1Node != nil {
+		_ = ast.Walk(h1Node, func(n ast.Node, entering bool) (ast.WalkStatus, error) {
+			if _, ok := n.(*ast.Image); entering && ok {
+				warnings = append(warnings, "images in the main heading use alt text only. Move them into the body to display them")
+				return ast.WalkStop, nil
+			}
+			return ast.WalkContinue, nil
+		})
 		doc.RemoveChild(doc, h1Node)
 	}
 
 	toc := collectTOC(doc, body)
 	localAssets := collectLocalImages(doc)
-	warnings := preRenderCodeBlocks(doc, body, opts.DisableMermaid)
+	warnings = append(warnings, preRenderCodeBlocks(doc, body, opts.DisableMermaid)...)
 
 	title := firstNonEmpty(opts.Title, fm.Title, firstH1, opts.FallbackTitle, "Document")
 	headerTitle := firstNonEmpty(firstH1, fm.Title, opts.Title)
